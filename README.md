@@ -17,8 +17,8 @@
 - **Advanced file operations** — copy and move with per-item conflict resolution, queued in the background. Compare and synchronize two folders, multi-rename from masks, compress and extract, open archives as folders, view and edit a file that lives on a server.
 - **Quick preview** — ⌘Y turns the other pane into a preview of whatever the cursor is on: text with its syntax colours, images, PDFs page by page, the details of everything else. The list keeps the keyboard, so you read as you walk through a folder.
 - **List, columns or icons** — each pane remembers its own view. The column view works like Finder's: the folders above to the left, the one under the cursor to the right, ← and → to walk between them. ⌥⌘1, ⌥⌘2 and ⌥⌘3 switch.
-- **Everything from the keyboard** — type to filter the list, mark with Space, find files, check permissions and sizes, open a command line or a terminal in the folder you are looking at.
-- **Fully themable** — ten colour schemes, each with a light and a dark variant: Catppuccin, Dracula, Gruvbox, Nord, Solarized, Tokyo Night and more. Follows the system appearance, or stays on the one you pick.
+- **Everything from the keyboard** — type to filter the list, mark with Space, find files, check permissions and sizes, open a command line or a terminal in the folder you are looking at. On macOS ⌘P finds any place or command.
+- **Fully themable** — ten colour schemes on Linux and sixteen on macOS, each with a light and a dark variant: Catppuccin, Dracula, Gruvbox, Nord, Solarized, Tokyo Night and more. Follows the system appearance, or stays on the one you pick.
 
 <p align="center">
   <img src="docs/quick-look.png" alt="Quick preview of a docker-compose.yml on an SSH server, next to the server's folders in the column view.">
