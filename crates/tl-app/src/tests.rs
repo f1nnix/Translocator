@@ -335,6 +335,19 @@ fn listing_the_same_folder_again_keeps_its_rows() {
 }
 
 #[test]
+fn an_empty_folder_still_leads_up() {
+    let mut files = logs();
+    files.push(("/left/src", vec![]));
+    let mut shell = Shell::new(&files);
+    shell.send(Event::Pane(Side::Left, pane::PaneInput::Navigate(VPath::parse("/left/src"))));
+    assert_eq!(shell.view().panes[0].display, "/left/src");
+    assert_eq!(shell.names(Side::Left), [".."]);
+    // Listed again, still empty.
+    shell.cmd(C::Refresh);
+    assert_eq!(shell.names(Side::Left), [".."]);
+}
+
+#[test]
 fn folders_can_be_sorted_in_with_the_files() {
     let mut shell = Shell::new(&logs());
     assert_eq!(shell.names(Side::Left)[1], "logs");
