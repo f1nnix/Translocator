@@ -1,116 +1,78 @@
 import AppKit
+import Islands
 import SwiftUI
 
-extension DialogSnapshot: Identifiable {}
-
-extension View {
-    /// Presents `snapshot.dialogs[level]` as a sheet; that sheet presents
-    /// the next level, so a dialog opened over another stacks on it and
-    /// the one below is left as it is. A dialog never closes itself: its
-    /// buttons send input, and it goes when the core drops it. A sheet
-    /// dismissed any other way sends Cancel.
-    func dialogSheet(level: Int) -> some View {
-        modifier(DialogSheetModifier(level: level))
-    }
-}
-
-private struct DialogSheetModifier: ViewModifier {
-    let level: Int
-    @Environment(AppStore.self) private var store
-
-    func body(content: Content) -> some View {
-        let dialogs = store.snapshot.dialogs
-        let binding = Binding<DialogSnapshot?>(
-            get: { level < dialogs.count ? dialogs[level] : nil },
-            set: { new in
-                let dialogs = store.snapshot.dialogs
-                if new == nil, level < dialogs.count {
-                    store.dialog(dialogs[level].id, .cancel)
-                }
-            }
-        )
-        content.sheet(item: binding) { dialog in
-            DialogView(dialog: dialog)
-                .environment(store)
-                .dialogSheet(level: level + 1)
-        }
-    }
-}
-
-/// One dialog, drawn from its snapshot. The sheet stays while the id does,
-/// and redraws as the core edits the dialog.
+/// One of the core's dialogs, drawn from its snapshot. It never closes
+/// itself: what it can do sends input, and it goes when the core drops it.
 struct DialogView: View {
     let dialog: DialogSnapshot
-    @Environment(AppStore.self) private var store
 
     var body: some View {
-        // The latest state of this dialog (the sheet's item is the one it
-        // was presented with).
-        let current = store.snapshot.dialogs.first { $0.id == dialog.id } ?? dialog
-        Group {
-            switch current.kind {
-            case .input(let d): InputDialog(id: dialog.id, dialog: d)
-            case .confirm(let d): ConfirmDialog(id: dialog.id, dialog: d)
-            case .message(let title, let message): MessageDialog(id: dialog.id, title: title, message: message)
-            case .secret(let title, let message, let text):
-                SecretDialog(id: dialog.id, title: title, message: message, initial: text)
-            case .conflict(let d): ConflictDialog(id: dialog.id, dialog: d)
-            case .findResults(let title, let count, let version):
-                FindResultsDialog(id: dialog.id, title: title, count: count, version: version)
-            case .about(let d): AboutDialog(id: dialog.id, dialog: d)
-            case .rename(let d): RenameDialog(id: dialog.id, dialog: d)
-            case .sync(let d): SyncDialog(id: dialog.id, dialog: d)
-            case .properties(let d): PropertiesDialog(id: dialog.id, dialog: d)
-            case .bookmarkEdit(let d): BookmarkEditDialog(id: dialog.id, dialog: d)
-            case .bookmarks(let d): BookmarksManagerDialog(id: dialog.id, dialog: d)
-            }
+        switch dialog.kind {
+        case .input(let d): InputDialog(id: dialog.id, dialog: d)
+        case .confirm(let d): ConfirmDialog(id: dialog.id, dialog: d)
+        case .message(let title, let message): MessageDialog(id: dialog.id, title: title, message: message)
+        case .secret(let title, let message, let text): SecretDialog(id: dialog.id, title: title, message: message, initial: text)
+        case .conflict(let d): ConflictDialog(id: dialog.id, dialog: d)
+        case .findResults(let title, let count, let version):
+            FindResultsDialog(id: dialog.id, title: title, count: count, version: version)
+        case .about(let d): AboutDialog(id: dialog.id, dialog: d)
+        case .rename(let d): RenameDialog(id: dialog.id, dialog: d)
+        case .sync(let d): SyncDialog(id: dialog.id, dialog: d)
+        case .properties(let d): PropertiesDialog(id: dialog.id, dialog: d)
+        case .bookmarkEdit(let d): BookmarkEditDialog(id: dialog.id, dialog: d)
+        case .bookmarks(let d): BookmarksManagerDialog(id: dialog.id, dialog: d)
         }
-        .padding(20)
     }
 }
 
-/// Title, body, and the Cancel / OK row most dialogs share.
-struct DialogFrame<Content: View>: View {
+/// A question: what it is about, maybe a field, and the answers as rows, the
+/// first already chosen. Return gives it, Esc is no.
+struct QuestionCard<Content: View>: View {
     let title: String
-    let width: CGFloat
-    /// Lets the dialog grow from `width` up to this to fit what it holds
-    /// at its ideal size (a row of buttons); nil keeps it at `width`.
-    var maxWidth: CGFloat?
-    @ViewBuilder let content: Content
+    var message = ""
+    let answers: [CardAction]
+    let cancel: () -> Void
+    /// A click beside is no as well; not where the answer matters to others.
+    var closesBeside = true
+    @ViewBuilder var content: Content
+    @State private var picked = 0
+    @Environment(\.island) private var theme
 
     var body: some View {
-        let stack = VStack(alignment: .leading, spacing: 14) {
-            Text(title)
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
+        FloatingCard(width: 480) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .islandText(.rowStrong)
+                    .foregroundStyle(theme.color(\.text))
+                    .accessibilityAddTraits(.isHeader)
+                if !message.isEmpty {
+                    Text(message)
+                        .islandText(.small)
+                        .foregroundStyle(theme.color(\.dim))
+                        .textSelection(.enabled)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, Island.Row.text)
+            .padding(.vertical, 14)
             content
+            Line()
+            CardActions(actions: answers, picked: $picked)
         }
-        if let maxWidth {
-            // At the ideal width (a sheet would take the least), kept
-            // between the two.
-            stack.frame(minWidth: width, maxWidth: maxWidth, alignment: .leading)
-                .fixedSize(horizontal: true, vertical: false)
-        } else {
-            stack.frame(width: width, alignment: .leading)
+        .onCardKey { key in
+            if key == .beside {
+                if closesBeside { cancel() }
+                return true
+            }
+            return CardActions.take(key, answers, picked: &picked, cancel: cancel)
         }
     }
 }
 
-struct DialogButtons: View {
-    let ok: String
-    var danger = false
-    let cancel: () -> Void
-    let submit: () -> Void
-
-    var body: some View {
-        HStack {
-            Spacer()
-            Button("Cancel", role: .cancel, action: cancel)
-                .keyboardShortcut(.cancelAction)
-            Button(ok, role: danger ? .destructive : nil, action: submit)
-                .keyboardShortcut(.defaultAction)
-                .tint(danger ? .red : nil)
-        }
+extension QuestionCard where Content == EmptyView {
+    init(title: String, message: String, answers: [CardAction], closesBeside: Bool = true, cancel: @escaping () -> Void) {
+        self.init(title: title, message: message, answers: answers, cancel: cancel, closesBeside: closesBeside) { EmptyView() }
     }
 }
 
@@ -121,20 +83,17 @@ struct InputDialog: View {
     @State private var text: String?
 
     var body: some View {
-        DialogFrame(title: dialog.title, width: 480) {
-            if !dialog.message.isEmpty {
-                Text(dialog.message).foregroundStyle(.secondary)
-            }
-            SelectingTextField(
-                text: Binding(get: { text ?? dialog.text }, set: { new in
+        QuestionCard(title: dialog.title, message: dialog.message, answers: [
+            CardAction(id: 0, title: dialog.ok, run: submit),
+            CardAction(id: 1, title: "Cancel", key: "esc") { store.dialog(id, .cancel) },
+        ], cancel: { store.dialog(id, .cancel) }) {
+            CardLineField {
+                CardField(text: Binding(get: { text ?? dialog.text }, set: { new in
                     text = new
                     store.dialog(id, .text(text: new))
-                }),
-                select: dialog.select,
-                onSubmit: submit
-            )
-            .accessibilityLabel(dialog.message.isEmpty ? dialog.title : dialog.message)
-            DialogButtons(ok: dialog.ok, cancel: { store.dialog(id, .cancel) }, submit: submit)
+                }), select: dialog.select)
+                    .accessibilityLabel(dialog.message.isEmpty ? dialog.title : dialog.message)
+            }
         }
     }
 
@@ -145,20 +104,35 @@ struct InputDialog: View {
     }
 }
 
+/// The field of a question, over its whole width between two lines.
+private struct CardLineField<Field: View>: View {
+    @ViewBuilder var field: Field
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Line()
+            field.padding(.horizontal, Island.Row.text).frame(height: Island.Palette.head)
+        }
+    }
+}
+
 struct ConfirmDialog: View {
     let id: UInt64
     let dialog: ConfirmSnapshot
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        DialogFrame(title: dialog.title, width: 440) {
-            Text(dialog.message)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            DialogButtons(ok: dialog.ok, danger: dialog.danger,
-                          cancel: { store.dialog(id, .cancel) }, submit: { store.dialog(id, .submit) })
-        }
+        QuestionCard(title: dialog.title, message: message, answers: [
+            CardAction(id: 0, title: dialog.ok, danger: dialog.danger) { store.dialog(id, .submit) },
+            CardAction(id: 1, title: "Cancel", key: "esc") { store.dialog(id, .cancel) },
+        ], cancel: { store.dialog(id, .cancel) })
         .onAppear { if dialog.fromProvider { NSApp.activate() } }
+    }
+
+    /// Not a list of the one file the title already names.
+    private var message: String {
+        guard dialog.message.hasPrefix("• "), !dialog.message.contains("\n") else { return dialog.message }
+        return dialog.title.contains(dialog.message.dropFirst(2)) ? "" : dialog.message
     }
 }
 
@@ -167,26 +141,30 @@ struct MessageDialog: View {
     let title: String
     let message: String
     @Environment(AppStore.self) private var store
+    @Environment(\.windowSize) private var size
+    @Environment(\.island) private var theme
 
     var body: some View {
-        DialogFrame(title: title, width: 520) {
-            ScrollView {
-                Text(message)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        QuestionCard(title: title, answers: [
+            CardAction(id: 0, title: "Close") { store.dialog(id, .submit) },
+        ], cancel: { store.dialog(id, .cancel) }) {
+            ViewThatFits(in: .vertical) {
+                text
+                ScrollView { text }
             }
-            .frame(maxHeight: 360)
-            HStack {
-                Spacer()
-                Button("OK") { store.dialog(id, .submit) }
-                    .keyboardShortcut(.defaultAction)
-                Button("") { store.dialog(id, .cancel) }
-                    .keyboardShortcut(.cancelAction)
-                    .hidden()
-                    .frame(width: 0)
-            }
+            .frame(maxHeight: FloatingCard<EmptyView>.room(size, rest: 100))
+            .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var text: some View {
+        Text(message)
+            .font(.system(size: Island.Text.small.size, design: .monospaced))
+            .foregroundStyle(theme.color(\.dim))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Island.Row.text)
+            .padding(.bottom, 14)
     }
 }
 
@@ -196,31 +174,27 @@ struct SecretDialog: View {
     let message: String
     let initial: String
     @Environment(AppStore.self) private var store
-    @State private var text = ""
-    @FocusState private var focused: Bool
+    @State private var text: String?
 
     var body: some View {
-        DialogFrame(title: title, width: 420) {
-            Text(message)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            SecureField("Password", text: $text)
-                .focused($focused)
-                .onSubmit(submit)
-                .onChange(of: text) { store.dialog(id, .text(text: text)) }
-            DialogButtons(ok: "OK", cancel: { store.dialog(id, .cancel) }, submit: submit)
+        QuestionCard(title: title, message: message, answers: [
+            CardAction(id: 0, title: "OK", run: submit),
+            CardAction(id: 1, title: "Cancel", key: "esc") { store.dialog(id, .cancel) },
+        ], cancel: { store.dialog(id, .cancel) }, closesBeside: false) {
+            CardLineField {
+                CardField(text: Binding(get: { text ?? initial }, set: { new in
+                    text = new
+                    store.dialog(id, .text(text: new))
+                }), placeholder: "Password", secret: true)
+                    .accessibilityLabel("Password")
+            }
         }
-        .onAppear {
-            text = initial
-            focused = true
-            // A provider's question may come while the app is in the background.
-            NSApp.activate()
-        }
-        .interactiveDismissDisabled()
+        // A provider's question may come while the app is in the background.
+        .onAppear { NSApp.activate() }
     }
 
     private func submit() {
-        store.dialog(id, .text(text: text))
+        store.dialog(id, .text(text: text ?? initial))
         store.dialog(id, .submit)
     }
 }
@@ -229,103 +203,45 @@ struct ConflictDialog: View {
     let id: UInt64
     let dialog: ConflictSnapshot
     @Environment(AppStore.self) private var store
+    @Environment(\.island) private var theme
 
     var body: some View {
-        // As wide as the choices need on one row, from the GPUI shell's 600.
-        DialogFrame(title: dialog.title, width: 600, maxWidth: 760) {
-            Text(dialog.location)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
-                GridRow {
-                    Text("Existing").foregroundStyle(.secondary)
-                    Text(dialog.existing)
-                        .foregroundStyle(dialog.newer == .existing ? .green : .primary)
-                }
-                GridRow {
-                    Text(dialog.incomingLabel).foregroundStyle(.secondary)
-                    Text(dialog.incoming)
-                        .foregroundStyle(dialog.newer == .incoming ? .green : .primary)
-                }
+        QuestionCard(title: dialog.title, message: dialog.location, answers: answers,
+                     cancel: { store.dialog(id, .choose(choice: .cancel)) }, closesBeside: false) {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                side("Existing", dialog.existing, newer: dialog.newer == .existing)
+                side(dialog.incomingLabel, dialog.incoming, newer: dialog.newer == .incoming)
             }
+            .islandText(.small)
+            .padding(.horizontal, Island.Row.text)
+            .padding(.bottom, 14)
             .accessibilityElement(children: .combine)
-            Toggle("Apply to all remaining conflicts", isOn: Binding(
-                get: { dialog.applyAll },
-                set: { store.dialog(id, .applyAll(on: $0)) }
-            ))
-            // Six choices for folders, on one row; past the widest the
-            // dialog may be, they wrap rather than being cut short, the
-            // last (the default) always at the bottom right.
-            TrailingFlow(spacing: 8, lineSpacing: 8) {
-                ForEach(dialog.choices, id: \.self) { choice in
-                    let button = Button(choice.label) { store.dialog(id, .choose(choice: choice.choice)) }
-                    if choice.primary {
-                        button.keyboardShortcut(.defaultAction)
-                    } else if choice.choice == .cancel {
-                        button.keyboardShortcut(.cancelAction)
-                    } else {
-                        button
-                    }
-                }
-            }
         }
-        .interactiveDismissDisabled()
         .onAppear { NSApp.activate() }
     }
-}
 
-/// Lays its views out at their ideal sizes in rows pushed to the trailing
-/// edge, as a dialog's buttons are. What does not fit goes onto rows
-/// above, so the last views (the default button) stay together at the
-/// bottom right.
-struct TrailingFlow: Layout {
-    var spacing: CGFloat = 8
-    var lineSpacing: CGFloat = 8
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = rows(subviews, width: proposal.width ?? .infinity)
-        let widest = rows.map(\.width).max() ?? 0
-        let height = rows.map(\.height).reduce(0, +) + lineSpacing * CGFloat(max(rows.count - 1, 0))
-        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? widest
-        return CGSize(width: width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for row in rows(subviews, width: bounds.width) {
-            var x = bounds.maxX - row.width
-            for ix in row.range {
-                let size = subviews[ix].sizeThatFits(.unspecified)
-                subviews[ix].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2),
-                                   proposal: ProposedViewSize(size))
-                x += size.width + spacing
-            }
-            y += row.height + lineSpacing
+    private func side(_ name: String, _ value: String, newer: Bool) -> some View {
+        GridRow {
+            Text(name).foregroundStyle(theme.color(\.dim))
+            Text(value).foregroundStyle(theme.color(\.text)).monospacedDigit()
+            Text(newer ? "newer" : "").foregroundStyle(theme.color(\.accent))
         }
     }
 
-    private struct Row {
-        var range: Range<Int>
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-    }
-
-    /// Filled from the last view back, then put in reading order.
-    private func rows(_ subviews: Subviews, width: CGFloat) -> [Row] {
-        var rows: [Row] = []
-        var current = Row(range: subviews.count..<subviews.count)
-        for ix in subviews.indices.reversed() {
-            let size = subviews[ix].sizeThatFits(.unspecified)
-            if !current.range.isEmpty, current.width + spacing + size.width > width {
-                rows.append(current)
-                current = Row(range: (ix + 1)..<(ix + 1))
+    /// The core's own choice first, giving up last, and under them whether
+    /// the answer is for all that are left.
+    private var answers: [CardAction] {
+        let choices = dialog.choices.filter(\.primary) + dialog.choices.filter { !$0.primary && $0.choice != .cancel }
+            + dialog.choices.filter { !$0.primary && $0.choice == .cancel }
+        var out = choices.enumerated().map { ix, choice in
+            CardAction(id: ix, title: choice.label, key: choice.choice == .cancel ? "esc" : nil) {
+                store.dialog(id, .choose(choice: choice.choice))
             }
-            current.width += (current.range.isEmpty ? 0 : spacing) + size.width
-            current.height = max(current.height, size.height)
-            current.range = ix..<current.range.upperBound
         }
-        if !current.range.isEmpty { rows.append(current) }
-        return rows.reversed()
+        out.append(CardAction(id: out.count, title: "Apply to all remaining conflicts", isOn: dialog.applyAll) {
+            store.dialog(id, .applyAll(on: !dialog.applyAll))
+        })
+        return out
     }
 }
 
@@ -335,36 +251,51 @@ struct FindResultsDialog: View {
     let count: UInt32
     let version: UInt64
     @Environment(AppStore.self) private var store
+    @Environment(\.windowSize) private var size
+    @Environment(\.island) private var theme
     @State private var pages = FindPages()
+    @State private var picked = 0
 
     var body: some View {
-        DialogFrame(title: title, width: 720) {
-            List(0..<Int(count), id: \.self) { ix in
-                if let hit = pages.row(ix, dialog: id, version: version, core: store.core) {
-                    Button {
-                        store.dialog(id, .pick(index: UInt32(ix)))
-                    } label: {
-                        Label(hit.rel, systemImage: hit.isDir ? "folder.fill" : "doc")
-                            .labelStyle(.titleAndIcon)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+        let count = Int(count)
+        FloatingCard {
+            HStack(spacing: 8) {
+                Text(title)
+                    .islandText(.rowStrong)
+                    .foregroundStyle(theme.color(\.text))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Text("\(count)").font(Island.Text.number.font).foregroundStyle(theme.color(\.dim)).accessibilityLabel("\(count) found")
+            }
+            .padding(.horizontal, Island.Row.text)
+            .frame(height: Island.Palette.head)
+            Line()
+            ScrollViewReader { scroll in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(0..<count, id: \.self) { ix in
+                            let hit = pages.row(ix, dialog: id, version: version, core: store.core)
+                            CardRow(title: hit?.rel ?? "", key: ix == picked ? "⏎" : nil, icon: hit?.isDir == true ? "folder" : "doc",
+                                    picked: ix == picked) { store.dialog(id, .pick(index: UInt32(ix))) }
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .padding(.vertical, Island.Palette.inset)
                 }
+                .frame(height: min(CGFloat(count) * Island.Palette.row + 2 * Island.Palette.inset,
+                                   FloatingCard<EmptyView>.room(size, rest: Island.Palette.head)))
+                .onChange(of: picked) { scroll.scrollTo(picked) }
             }
-            .frame(height: 420)
-            HStack {
-                Text("\(count) found").foregroundStyle(.secondary)
-                Spacer()
-                Button("Close") { store.dialog(id, .submit) }
-                    .keyboardShortcut(.defaultAction)
-                Button("") { store.dialog(id, .cancel) }
-                    .keyboardShortcut(.cancelAction)
-                    .hidden()
-                    .frame(width: 0)
+        }
+        .onCardKey { key in
+            switch key {
+            case .up: if count > 0 { picked = (picked + count - 1) % count }
+            case .down: if count > 0 { picked = (picked + 1) % count }
+            case .enter: if picked < count { store.dialog(id, .pick(index: UInt32(picked))) }
+            case .escape, .beside: store.dialog(id, .cancel)
             }
+            return true
         }
     }
 }
@@ -393,111 +324,37 @@ struct AboutDialog: View {
     let id: UInt64
     let dialog: AboutSnapshot
     @Environment(AppStore.self) private var store
+    @Environment(\.island) private var theme
 
     var body: some View {
-        VStack(spacing: 10) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 96, height: 96)
-                .accessibilityHidden(true)
-            Text(dialog.title).font(.title2.bold())
-            Text(dialog.version).foregroundStyle(.secondary)
-            Text(dialog.description)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(dialog.license)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-            HStack {
-                Button("Open the README") { store.dialog(id, .openReadme) }
-                Button("Close") { store.dialog(id, .submit) }
-                    .keyboardShortcut(.defaultAction)
-                Button("") { store.dialog(id, .cancel) }
-                    .keyboardShortcut(.cancelAction)
-                    .hidden()
-                    .frame(width: 0)
+        SheetCard(width: 360) {
+            VStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 96, height: 96)
+                    .accessibilityHidden(true)
+                Text(dialog.title).islandText(.rowStrong).foregroundStyle(theme.color(\.text))
+                Text(dialog.version).font(Island.Text.number.font)
+                Text(dialog.description)
+                    .islandText(.row)
+                    .foregroundStyle(theme.color(\.text))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(dialog.license)
+                    .islandText(.small)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                Button("Open the README") { store.dialog(id, .openReadme) }.buttonStyle(.words).focusable(false)
             }
-            .padding(.top, 6)
+            .foregroundStyle(theme.color(\.dim))
+            .padding(24)
+            .frame(maxWidth: .infinity)
         }
-        .frame(width: 380)
-    }
-}
-
-/// A placeholder for the dialogs of the areas still to be built: the
-/// title, and Close (which cancels, so whoever waits on it hears).
-struct AreaPlaceholder: View {
-    let id: UInt64
-    let title: String
-    let detail: String
-    @Environment(AppStore.self) private var store
-
-    var body: some View {
-        DialogFrame(title: title, width: 420) {
-            Text(detail).foregroundStyle(.secondary)
-            HStack {
-                Spacer()
-                Button("Close") { store.dialog(id, .cancel) }
-                    .keyboardShortcut(.cancelAction)
-            }
-        }
-    }
-}
-
-/// A text field that preselects a range when it first appears (the stem of
-/// a name being renamed), which SwiftUI's own field cannot be told.
-struct SelectingTextField: NSViewRepresentable {
-    @Binding var text: String
-    let select: Utf16Range?
-    let onSubmit: () -> Void
-
-    func makeCoordinator() -> Delegate { Delegate(self) }
-
-    func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField(string: text)
-        field.delegate = context.coordinator
-        field.bezelStyle = .roundedBezel
-        field.lineBreakMode = .byTruncatingTail
-        field.usesSingleLineMode = true
-        let select = self.select
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-                guard let window = field.window, window.makeFirstResponder(field),
-                      let editor = field.currentEditor() else { return }
-                let length = (field.stringValue as NSString).length
-                if let select {
-                    let start = min(Int(select.start), length)
-                    editor.selectedRange = NSRange(location: start, length: min(Int(select.length), length - start))
-                } else {
-                    editor.selectAll(nil)
-                }
-            }
-        }
-        return field
-    }
-
-    func updateNSView(_ field: NSTextField, context: Context) {
-        context.coordinator.parent = self
-        if field.stringValue != text { field.stringValue = text }
-    }
-
-    @MainActor
-    final class Delegate: NSObject, NSTextFieldDelegate {
-        var parent: SelectingTextField
-
-        init(_ parent: SelectingTextField) { self.parent = parent }
-
-        func controlTextDidChange(_ note: Notification) {
-            guard let field = note.object as? NSTextField else { return }
-            parent.text = field.stringValue
-        }
-
-        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            if selector == #selector(NSResponder.insertNewline(_:)) {
-                parent.onSubmit()
-                return true
-            }
-            return false
+        .onCardKey { key in
+            guard [.enter, .escape, .beside].contains(key) else { return false }
+            store.dialog(id, .cancel)
+            return true
         }
     }
 }

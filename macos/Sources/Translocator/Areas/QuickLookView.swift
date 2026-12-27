@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import Islands
 import PDFKit
 import SwiftUI
 
@@ -7,7 +8,7 @@ import SwiftUI
 /// while `Snapshot.quick_look` is set: the GPUI shell's
 /// `crates/translocator/src/quick_look.rs`.
 ///
-/// A header with the entry's icon and name, the body (a centred message,
+/// A bar with the entry's name, the body (a centred message,
 /// an image scaled to fit, a PDF's pages in a column, or read-only
 /// coloured text with line numbers)
 /// and the footer (kind, date, owner, mode; how much is shown). The core
@@ -16,53 +17,43 @@ import SwiftUI
 /// decoded off the main thread, so walking the list stays quick.
 struct QuickLookView: View {
     let preview: QuickLookSnapshot
+    /// Kept free at the left of the bar.
+    let room: CGFloat
     @Environment(AppStore.self) private var store
+    @Environment(\.island) private var theme
     /// The decoded image of a revision (nil inside: it could not be read).
     @State private var image: (revision: UInt64, image: NSImage?)?
     /// The parsed PDF of a revision (nil inside: it could not be read).
     @State private var pdf: (revision: UInt64, document: PDFDocument?)?
 
     var body: some View {
-        let colors = Theme.shared.colors
         VStack(spacing: 0) {
-            header
-                .background(Color(nsColor: colors.chrome))
-            Divider()
-            content(SyntaxPalette(colors))
+            Bar(room: room) {
+                SidebarButton(side: preview.side)
+                Text(preview.name.isEmpty ? "Quick Look" : preview.name)
+                    .islandText(.rowStrong)
+                    .foregroundStyle(theme.color(\.text))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.leading, preview.side == .left ? 4 : Island.Row.text - Island.Button.edge)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .allowsHitTesting(false)
+                    .accessibilityAddTraits(.isHeader)
+                IconButton("Close Quick Look", "xmark", key: store.keys.label("quick-look")) { store.command(.toggleQuickLook) }
+                JobsButton(side: preview.side)
+            }
+            content(SyntaxPalette(Theme.shared.colors))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
             footer
-                .background(Color(nsColor: colors.chrome))
         }
-        .background(Color(nsColor: colors.background))
         .task(id: imageKey) { await decode() }
         .task(id: pdfKey) { await loadPdf() }
-    }
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            Image(systemName: preview.icon?.symbol ?? "eye")
-                .foregroundStyle(.secondary)
-                .frame(width: 16)
-            Text(preview.name)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(store.keys.label("quick-look").map { "Quick Look · \($0)" } ?? "Quick Look")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize()
-        }
-        .font(.callout)
-        .padding(.horizontal, 10)
-        .frame(height: 32)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(preview.name.isEmpty ? "Quick Look" : "Quick Look: \(preview.name)")
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Quick Look")
     }
 
     @ViewBuilder
     private func content(_ palette: SyntaxPalette) -> some View {
-        let colors = Theme.shared.colors
         switch preview.body {
         case .nothing: message("Nothing to preview")
         case .reading: message("Reading…")
@@ -79,7 +70,7 @@ struct QuickLookView: View {
         case .pdf:
             if let pdf, pdf.revision == preview.revision {
                 if let document = pdf.document {
-                    PdfPreview(document: document, background: colors.chrome, name: preview.name)
+                    PdfPreview(document: document, background: Theme.shared.colors.host, name: preview.name)
                 } else {
                     message("This PDF cannot be shown")
                 }
@@ -95,7 +86,8 @@ struct QuickLookView: View {
                         .scaledToFit()
                         // Scaled down to fit, never up.
                         .frame(maxWidth: picture.size.width, maxHeight: picture.size.height)
-                        .padding(8)
+                        .clipShape(.rect(cornerRadius: Island.Radius.mark, style: .continuous))
+                        .padding(Island.Row.text)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .accessibilityLabel("Image \(preview.name)")
                 } else {
@@ -108,28 +100,19 @@ struct QuickLookView: View {
     }
 
     private func message(_ text: String, error: Bool = false) -> some View {
-        Text(text)
-            .font(.callout)
-            .foregroundStyle(error ? Color.red : Color.secondary)
-            .multilineTextAlignment(.center)
-            .textSelection(.enabled)
-            .padding()
+        EmptyNote(text, isError: error)
     }
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Text(preview.footer)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let shown = preview.shown {
-                Text(shown).fixedSize()
-            }
+            Text(preview.footer).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 8)
+            if let shown = preview.shown { Text(shown).fixedSize() }
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 10)
-        .frame(height: 22)
+        .font(Island.Text.caption.font.monospacedDigit())
+        .foregroundStyle(theme.color(\.dim))
+        .padding(.horizontal, Island.Row.text)
+        .frame(height: Island.Base.head)
     }
 
     // ----- images ------------------------------------------------------------

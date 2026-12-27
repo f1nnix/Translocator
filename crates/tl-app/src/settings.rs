@@ -81,6 +81,9 @@ pub struct General {
     pub terminal: String,
 }
 
+/// The Mac's lists have the rows of the rest of its window.
+const DEFAULT_ROW_HEIGHT: f32 = if cfg!(target_os = "macos") { 28. } else { 22. };
+
 impl Default for General {
     fn default() -> Self {
         General {
@@ -92,7 +95,7 @@ impl Default for General {
             show_icons: true,
             confirm_trash: true,
             font_size: 13.,
-            row_height: 22.,
+            row_height: DEFAULT_ROW_HEIGHT,
             date_format: DateFormat::Iso,
             terminal: String::new(),
         }

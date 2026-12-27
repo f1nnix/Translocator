@@ -11,7 +11,7 @@ struct KeyMap {
     private let byCommand: [Command: KeyCommand]
     private let byId: [String: KeyCommand]
     /// Single keystrokes by canonical spelling, per context.
-    private let byKey: [KeyContext: [String: KeyTarget]]
+    fileprivate let byKey: [KeyContext: [String: KeyTarget]]
 
     init(_ commands: [KeyCommand]) {
         self.commands = commands
@@ -187,4 +187,22 @@ struct KeyMap {
 
 extension KeyMap {
     func binding(for command: Command) -> KeyBinding? { byCommand[command]?.bindings.first }
+}
+
+/// Shortcuts of what only this shell has. The core's table, which the
+/// person can change, comes first.
+enum ShellKeys {
+    struct Key {
+        let canonical, pretty: String
+        let shortcut: KeyboardShortcut
+    }
+
+    static let palette = Key(canonical: "cmd-p", pretty: "⌘P", shortcut: KeyboardShortcut("p", modifiers: .command))
+    static let sidebar = Key(canonical: "cmd-\\", pretty: "⌘\\", shortcut: KeyboardShortcut("\\", modifiers: .command))
+}
+
+extension KeyMap {
+    func isBound(_ canonical: String) -> Bool {
+        byKey.values.contains { $0[canonical] != nil }
+    }
 }

@@ -1,47 +1,41 @@
 import AppKit
+import Islands
 import Observation
 import SwiftUI
 
-/// The colour scheme of the content layer.
-///
-/// The window's chrome stays the system's own (the Liquid Glass toolbar,
-/// sidebars, controls, materials). What the chosen scheme paints is the
-/// content: the file lists, the console, and the viewer, editor and quick
-/// look. "Default Light" and "Default Dark" are the system colours, so
-/// `palette` is nil for them and every colour below is a system one.
+/// The colours of the whole window, in one of the Islands themes or one of
+/// the core's schemes turned into one.
 ///
 /// Which theme applies follows the settings (`appearance.light`/`.dark`)
-/// and the window's effective appearance, which the store sets from
-/// `appearance.mode` (System, Light, Dark). Read `Theme.shared` from AppKit
-/// code, or `@Environment(\.theme)` in SwiftUI; both are observable, so a
-/// view that reads a colour redraws when the scheme changes.
+/// and the app's effective appearance, which the store sets from
+/// `appearance.mode` (System, Light, Dark). SwiftUI takes the theme from
+/// `@Environment(\.island)`, AppKit code its `Shades` from
+/// `Theme.shared.colors`; both are observed, so a view that reads a colour
+/// redraws when the theme changes.
 @MainActor
 @Observable
 final class Theme {
     static let shared = Theme()
 
-    /// The scheme in use, or nil for the system's colours.
-    private(set) var palette: ThemePalette?
+    /// The light and the dark of what is chosen; they may be of two themes.
+    private(set) var island: Island.Theme
     /// The effective appearance is dark.
     private(set) var isDark: Bool
-    /// The content colours, as AppKit colours.
-    private(set) var colors: ContentColors
+    /// The colours in use, as AppKit's.
+    private(set) var colors: Shades
 
     @ObservationIgnored private var appearanceObserver: NSKeyValueObservation?
-    @ObservationIgnored private var names: (light: String, dark: String) = ("", "")
 
     private init() {
-        isDark = Theme.effectiveDark()
-        colors = .system
+        let dark = Theme.effectiveDark()
+        isDark = dark
+        island = .facets
+        colors = Shades(Island.Theme.facets, dark: dark)
         observeSettings()
         appearanceObserver = NSApp?.observe(\.effectiveAppearance, options: [.new]) { _, _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { Theme.shared.update() } }
         }
-        update()
     }
-
-    /// The theme the settings name for the current appearance.
-    var name: String { isDark ? names.dark : names.light }
 
     private static func effectiveDark() -> Bool {
         let appearance = NSApp?.effectiveAppearance ?? NSAppearance.currentDrawing()
@@ -56,155 +50,128 @@ final class Theme {
         } onChange: {
             DispatchQueue.main.async { MainActor.assumeIsolated { Theme.shared.observeSettings() } }
         }
-        if appearance.light != names.light || appearance.dark != names.dark {
-            names = (appearance.light, appearance.dark)
-            update()
-        }
+        let next = ThemeChoices.theme(light: appearance.light, dark: appearance.dark)
+        if next != island { island = next }
+        update()
     }
 
     private func update() {
         let dark = Theme.effectiveDark()
         if dark != isDark { isDark = dark }
-        let next = Translocator.palette(name: dark ? names.dark : names.light)
-        // A light scheme in a dark window (or the other way round) would
-        // fight the chrome around it: the pickers only offer matching ones,
-        // and a hand-edited file falls back to the system colours.
-        let fitting = next.flatMap { $0.dark == dark ? $0 : nil }
-        if fitting != palette {
-            palette = fitting
-            colors = fitting.map(ContentColors.init) ?? .system
-        }
+        let next = Shades(island, dark: dark)
+        if next != colors { colors = next }
     }
 }
 
-/// The content layer's colours: a scheme's, or the system's.
-struct ContentColors: Equatable {
-    /// The canvas: list, console and editor background.
-    var background: NSColor
-    /// Raised surfaces over the canvas (column headers, status lines).
-    var chrome: NSColor
-    var text: NSColor
-    /// Sizes, dates, permissions, comments.
-    var secondary: NSColor
-    var border: NSColor
-    var accent: NSColor
-    /// Every other row.
-    var stripe: NSColor
-    var hover: NSColor
-    /// The cursor row in the list with the keyboard, and the text on it.
-    var cursor: NSColor
-    var cursorText: NSColor
-    var cursorSecondary: NSColor
-    /// The cursor row in the other list.
-    var cursorInactive: NSColor
-    /// A marked row's name, and what is behind it.
-    var marked: NSColor
-    var markedBackground: NSColor
-    var folder: NSColor
-    var executable: NSColor
-    var red: NSColor
-    var green: NSColor
-    var yellow: NSColor
-    var blue: NSColor
-    var magenta: NSColor
-    var cyan: NSColor
-    /// The scheme is the system's own.
-    var isSystem: Bool
+/// Every theme that can be chosen: those of Islands, then the core's
+/// schemes. The settings keep the names, one for the light and one for the
+/// dark; "Default" is the core's name for the standard one, Facets.
+enum ThemeChoices {
+    struct Choice: Identifiable {
+        var light, dark: String
+        var theme: Island.Theme
+        var id: String { theme.id }
 
-    static let system = ContentColors(
-        background: .textBackgroundColor,
-        chrome: .windowBackgroundColor,
-        text: .labelColor,
-        secondary: .secondaryLabelColor,
-        border: .separatorColor,
-        accent: .controlAccentColor,
-        stripe: .alternatingContentBackgroundColors.last ?? .textBackgroundColor,
-        hover: .quaternarySystemFill,
-        cursor: .selectedContentBackgroundColor,
-        cursorText: .alternateSelectedControlTextColor,
-        cursorSecondary: .alternateSelectedControlTextColor.withAlphaComponent(0.85),
-        cursorInactive: .unemphasizedSelectedContentBackgroundColor,
-        marked: .systemOrange,
-        markedBackground: NSColor.systemOrange.withAlphaComponent(0.14),
-        folder: .systemBlue,
-        executable: .systemGreen,
-        red: .systemRed,
-        green: .systemGreen,
-        yellow: .systemYellow,
-        blue: .systemBlue,
-        magenta: .systemPink,
-        cyan: .systemTeal,
-        isSystem: true
-    )
-
-    init(
-        background: NSColor, chrome: NSColor, text: NSColor, secondary: NSColor, border: NSColor,
-        accent: NSColor, stripe: NSColor, hover: NSColor, cursor: NSColor, cursorText: NSColor,
-        cursorSecondary: NSColor, cursorInactive: NSColor, marked: NSColor, markedBackground: NSColor,
-        folder: NSColor, executable: NSColor, red: NSColor, green: NSColor, yellow: NSColor,
-        blue: NSColor, magenta: NSColor, cyan: NSColor, isSystem: Bool
-    ) {
-        self.background = background
-        self.chrome = chrome
-        self.text = text
-        self.secondary = secondary
-        self.border = border
-        self.accent = accent
-        self.stripe = stripe
-        self.hover = hover
-        self.cursor = cursor
-        self.cursorText = cursorText
-        self.cursorSecondary = cursorSecondary
-        self.cursorInactive = cursorInactive
-        self.marked = marked
-        self.markedBackground = markedBackground
-        self.folder = folder
-        self.executable = executable
-        self.red = red
-        self.green = green
-        self.yellow = yellow
-        self.blue = blue
-        self.magenta = magenta
-        self.cyan = cyan
-        self.isSystem = isSystem
+        /// For the light and the dark at once.
+        @MainActor
+        func use(_ store: AppStore) {
+            store.send(.settings(edit: .lightTheme(name: light)))
+            store.send(.settings(edit: .darkTheme(name: dark)))
+        }
     }
 
-    /// A scheme's colours. The cursor band is translucent over the canvas,
-    /// so the text on it stays the scheme's own, as in the GPUI shell.
-    init(_ p: ThemePalette) {
-        let c = NSColor.init(hex:)
-        self.init(
-            background: c(p.background), chrome: c(p.chrome), text: c(p.foreground), secondary: c(p.muted),
-            border: c(p.border), accent: c(p.accent), stripe: c(p.stripe), hover: c(p.hover),
-            cursor: c(p.selection), cursorText: c(p.foreground), cursorSecondary: c(p.muted),
-            cursorInactive: c(p.selectionInactive), marked: c(p.marked), markedBackground: c(p.markedBackground),
-            folder: c(p.folder), executable: c(p.executable), red: c(p.red), green: c(p.green),
-            yellow: c(p.yellow), blue: c(p.blue), magenta: c(p.magenta), cyan: c(p.cyan), isSystem: false
+    @MainActor static let all: [Choice] = {
+        let schemes = Dictionary(uniqueKeysWithValues: themeChoices(dark: true).map { ($0.scheme, $0.name) })
+        let light = themeChoices(dark: false)
+        var all = Island.Theme.all.map { Choice(light: $0.name, dark: $0.name, theme: $0) }
+        if let standard = light.first, let dark = schemes[standard.scheme] {
+            all[0].light = standard.name
+            all[0].dark = dark
+        }
+        for choice in light.dropFirst() {
+            guard let name = schemes[choice.scheme], let l = seeds(scheme: choice.name, dark: false),
+                  let d = seeds(scheme: name, dark: true) else { continue }
+            let theme = Island.Theme(id: choice.scheme, name: choice.scheme, light: l, dark: d)
+            all.append(Choice(light: choice.name, dark: name, theme: theme))
+        }
+        return all
+    }()
+
+    /// The theme the settings name. A name nobody knows is the standard one.
+    @MainActor static func theme(light: String, dark: String) -> Island.Theme {
+        let l = all.first { $0.light == light } ?? all[0]
+        let d = all.first { $0.dark == dark } ?? all[0]
+        if l.id == d.id { return l.theme }
+        var theme = l.theme
+        theme.id = "\(l.id)+\(d.id)"
+        theme.dark = d.theme.dark
+        return theme
+    }
+
+    /// The core's scheme as the few colours an Islands theme is made of.
+    private static func seeds(scheme name: String, dark: Bool) -> Island.Theme.Seeds? {
+        guard let p = palette(name: name), p.dark == dark, let host = Island.Ink(p.background) else { return nil }
+        func between(_ a: String, _ b: String) -> String {
+            guard let a = Island.Ink(a), let b = Island.Ink(b) else { return a }
+            return a.mixed(with: b, 0.5).hex
+        }
+        // The background is behind the host: a scheme whose second ground
+        // is the lighter one leaves it to be mixed.
+        let black = Island.Ink(r: 0, g: 0, b: 0)
+        let behind = Island.Ink(p.chrome).map { $0.contrast(with: black) < host.contrast(with: black) } ?? false
+        return Island.Theme.Seeds(
+            host: p.background, text: p.foreground, accent: p.accent, background: behind ? p.chrome : nil,
+            facets: [p.yellow, between(p.yellow, p.red), p.red, p.magenta, between(p.magenta, p.blue), p.blue]
         )
     }
 }
 
-extension NSColor {
-    /// `#rrggbb` or `#rrggbbaa`, in sRGB; anything else is black.
-    convenience init(hex: String) {
-        let digits = hex.hasPrefix("#") ? hex.dropFirst() : Substring(hex)
-        let value = UInt64(digits, radix: 16) ?? 0
-        let hasAlpha = digits.count == 8
-        let rgb = hasAlpha ? value >> 8 : value
-        let byte = { (shift: UInt64) in CGFloat((rgb >> shift) & 0xFF) / 255 }
-        let alpha = hasAlpha ? CGFloat(value & 0xFF) / 255 : 1
-        self.init(srgbRed: byte(16), green: byte(8), blue: byte(0), alpha: alpha)
+/// The colours of a theme in one look, for AppKit.
+struct Shades: Equatable {
+    let ink: Island.Colors
+    let isDark: Bool
+    let background, host, floating, text, dim, faint, accent, line: NSColor
+    let fill, row, rowHover, picked, selection, highlight, error: NSColor
+
+    init(_ theme: Island.Theme, dark: Bool) {
+        let c = theme.colors(dark: dark)
+        ink = c
+        isDark = dark
+        background = c.background.native
+        host = c.host.native
+        floating = c.floating.native
+        text = c.text.native
+        dim = c.dim.native
+        faint = c.faint.native
+        accent = c.accent.native
+        line = c.line.native
+        fill = c.fill.native
+        row = c.row.native
+        rowHover = c.rowHover.native
+        picked = c.picked.native
+        selection = c.selection.native
+        highlight = c.highlight.native
+        error = c.error.native
     }
+
+    /// Of an icon: in a theme of one colour `dim`, and the picked one's the accent.
+    func icon(_ facet: Island.Facet, picked: Bool = false) -> NSColor { ink[facet, picked: picked].native }
+
+    static func == (a: Shades, b: Shades) -> Bool { a.ink == b.ink && a.isDark == b.isDark }
 }
 
-private struct ThemeKey: EnvironmentKey {
-    static var defaultValue: Theme { MainActor.assumeIsolated { Theme.shared } }
-}
+/// Of code, the same in every theme (`code-colours` of the tokens, which
+/// the Swift package doesn't carry).
+struct CodeColors {
+    let keyword, string, number, type, function, property: NSColor
 
-extension EnvironmentValues {
-    /// The content layer's colour scheme (see `Theme`).
-    var theme: Theme {
-        get { self[ThemeKey.self] }
-        set { self[ThemeKey.self] = newValue }
+    init(dark: Bool) {
+        func ink(_ light: String, _ inDark: String) -> NSColor { Island.Ink(dark ? inDark : light)?.native ?? .textColor }
+        keyword = ink("#A3358F", "#D98AC9")
+        string = ink("#3D7A2A", "#9CC58B")
+        number = ink("#A05A12", "#D9A772")
+        type = ink("#1D7F7A", "#7CC4C0")
+        function = ink("#2A66AE", "#7FB2E5")
+        property = ink("#7A6413", "#C3B07A")
     }
 }

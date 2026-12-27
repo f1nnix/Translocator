@@ -72,6 +72,8 @@ struct AppCommands: Commands {
                 item("Next Tab", .nextTab)
                 item("Previous Tab", .prevTab)
                 Divider()
+                shell("Palette…", ShellKeys.palette) { store.window.palette = true }
+                shell(store.window.sidebar ? "Hide Sidebar" : "Show Sidebar", ShellKeys.sidebar) { store.window.toggleSidebar() }
                 toggle("Jobs", .toggleJobs, on: store.snapshot.jobsOpen)
                 toggle("Console", .toggleConsole, on: store.snapshot.consoleShown)
                 Divider()
@@ -157,6 +159,13 @@ struct AppCommands: Commands {
         Toggle(title, isOn: Binding(get: { on }, set: { _ in store.command(command) }))
             .keyboardShortcut(store.keys.menuShortcut(for: command))
             .disabled(!store.enabled(store.keys.context(of: command)))
+    }
+
+    /// Of this shell alone, not in the core's key table.
+    private func shell(_ title: String, _ key: ShellKeys.Key, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .keyboardShortcut(store.keys.isBound(key.canonical) ? nil : key.shortcut)
+            .disabled(store.isCovered)
     }
 
     private func edit(_ title: String, _ key: KeyEquivalent, _ command: Command, _ selector: Selector) -> some View {

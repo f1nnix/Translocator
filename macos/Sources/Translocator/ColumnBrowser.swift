@@ -1,4 +1,5 @@
 import AppKit
+import Islands
 import SwiftUI
 
 /// A pane in the column view, the way Finder draws one: the folders above
@@ -13,8 +14,8 @@ struct ColumnBrowser: NSViewRepresentable {
     let side: Side
     let pane: PaneSnapshot
     let general: GeneralSettings
-    let active: Bool
-    /// Read here so that a change of colour scheme updates the columns.
+    let facets: FolderFacets
+    /// Read here so that a change of theme updates the columns.
     var colors = Theme.shared.colors
     @Environment(AppStore.self) private var store
 
@@ -24,12 +25,12 @@ struct ColumnBrowser: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let view = context.coordinator.makeView()
-        context.coordinator.apply(pane: pane, general: general, active: active, colors: colors)
+        context.coordinator.apply(pane: pane, general: general, colors: colors, facets: facets)
         return view
     }
 
     func updateNSView(_ view: NSScrollView, context: Context) {
-        context.coordinator.apply(pane: pane, general: general, active: active, colors: colors)
+        context.coordinator.apply(pane: pane, general: general, colors: colors, facets: facets)
     }
 }
 
@@ -51,11 +52,11 @@ final class ColumnBrowserCoordinator: NSObject {
     /// One per folder left of the pane's own, reused as the pane walks.
     private var lefts: [ColumnList] = []
     private var right: ColumnList!
-    private let info = NSHostingView(rootView: FileInfoView(row: nil, colors: .system))
+    private let info = NSHostingView(rootView: FileInfoView(row: nil, facets: FolderFacets(), theme: .facets))
     private var dividers: [NSBox] = []
     private var pane: PaneSnapshot?
     private var general: GeneralSettings?
-    private var colors = ContentColors.system
+    private var colors = Theme.shared.colors
     private var observer: NSObjectProtocol?
 
     init(side: Side, store: AppStore) {
@@ -72,7 +73,7 @@ final class ColumnBrowserCoordinator: NSObject {
         outer.hasVerticalScroller = false
         outer.autohidesScrollers = true
         outer.borderType = .noBorder
-        outer.drawsBackground = true
+        outer.drawsBackground = false
         outer.horizontalScrollElasticity = .allowed
         outer.verticalScrollElasticity = .none
         outer.postsFrameChangedNotifications = true
@@ -86,14 +87,13 @@ final class ColumnBrowserCoordinator: NSObject {
         return outer
     }
 
-    func apply(pane next: PaneSnapshot, general nextGeneral: GeneralSettings, active: Bool, colors nextColors: ContentColors) {
+    func apply(pane next: PaneSnapshot, general nextGeneral: GeneralSettings, colors nextColors: Shades, facets: FolderFacets) {
         let old = pane
         pane = next
         general = nextGeneral
         colors = nextColors
-        outer.backgroundColor = nextColors.background
-        own.apply(colors: nextColors)
-        own.apply(pane: next, general: nextGeneral, active: active)
+        own.apply(colors: nextColors, facets: facets)
+        own.apply(pane: next, general: nextGeneral)
         while lefts.count < next.columns.count {
             let list = ColumnList(side: side, store: store)
             lefts.append(list)
@@ -102,7 +102,7 @@ final class ColumnBrowserCoordinator: NSObject {
         for (ix, list) in lefts.enumerated() {
             if ix < next.columns.count {
                 list.view.isHidden = false
-                list.apply(next.columns[ix], index: ix, general: nextGeneral, colors: nextColors)
+                list.apply(next.columns[ix], index: ix, general: nextGeneral, colors: nextColors, facets: facets)
             } else {
                 list.view.isHidden = true
             }
@@ -110,12 +110,12 @@ final class ColumnBrowserCoordinator: NSObject {
         if let preview = next.preview {
             right.view.isHidden = false
             info.isHidden = true
-            right.apply(preview, index: next.columns.count, general: nextGeneral, colors: nextColors)
+            right.apply(preview, index: next.columns.count, general: nextGeneral, colors: nextColors, facets: facets)
         } else {
             right.view.isHidden = true
             let row = next.rowCount > 0 ? store.core.rows(side: side, start: next.cursor, count: 1).first : nil
             info.isHidden = row == nil
-            info.rootView = FileInfoView(row: row, colors: nextColors)
+            info.rootView = FileInfoView(row: row, facets: facets, theme: Theme.shared.island)
         }
         let walked = old?.path != next.path || old?.columns.count != next.columns.count
             || (old?.preview == nil) != (next.preview == nil)
@@ -157,7 +157,7 @@ final class ColumnBrowserCoordinator: NSObject {
         }
         for (ix, box) in dividers.enumerated() {
             box.isHidden = ix >= count
-            box.fillColor = colors.border
+            box.fillColor = colors.line
             box.frame = NSRect(x: CGFloat(ix + 1) * (w + 1) - 1, y: 0, width: 1, height: height)
         }
         if scroll {
@@ -182,7 +182,9 @@ final class ColumnList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private var column: ColumnSnapshot?
     private(set) var index = 0
     private var general: GeneralSettings?
-    private var colors = ContentColors.system
+    private var colors = Theme.shared.colors
+    private var facets = FolderFacets()
+    private let shade = CursorShade()
     private var cache = RowCache()
 
     init(side: Side, store: AppStore) {
@@ -195,21 +197,22 @@ final class ColumnList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         table.headerView = nil
         table.style = .fullWidth
         table.selectionHighlightStyle = .none
-        table.intercellSpacing = NSSize(width: 6, height: 0)
+        table.intercellSpacing = NSSize(width: 8, height: 0)
+        table.backgroundColor = .clear
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         let col = NSTableColumn(identifier: FileColumn.name.identifier)
         col.resizingMask = .autoresizingMask
         table.addTableColumn(col)
+        shade.attach(to: table)
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
-        scroll.drawsBackground = true
+        scroll.drawsBackground = false
         scroll.autoresizingMask = [.width, .height]
         view.addSubview(scroll)
         status.alignment = .center
-        status.textColor = .secondaryLabelColor
-        status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        status.font = Island.Text.small.native
         status.translatesAutoresizingMaskIntoConstraints = false
         spinner.style = .spinning
         spinner.controlSize = .small
@@ -226,17 +229,20 @@ final class ColumnList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         ])
     }
 
-    func apply(_ next: ColumnSnapshot, index: Int, general nextGeneral: GeneralSettings, colors nextColors: ContentColors) {
-        let reload = column?.version != next.version || general != nextGeneral || colors != nextColors
+    func apply(_ next: ColumnSnapshot, index: Int, general nextGeneral: GeneralSettings, colors nextColors: Shades,
+               facets nextFacets: FolderFacets) {
+        let reload = column?.version != next.version || general != nextGeneral || colors != nextColors || facets != nextFacets
+        let same = column?.path == next.path && self.index == index
         self.index = index
         if general?.rowHeight != nextGeneral.rowHeight { table.rowHeight = CGFloat(nextGeneral.rowHeight) }
         let selectionMoved = column?.selected != next.selected
         column = next
         general = nextGeneral
         colors = nextColors
+        facets = nextFacets
         scroll.frame = view.bounds
-        scroll.backgroundColor = nextColors.background
-        table.backgroundColor = nextColors.background
+        status.textColor = nextColors.dim
+        shade.paint(nextColors, focused: false)
         table.setAccessibilityLabel("Folder \(next.name)")
         status.stringValue = next.error ?? ""
         status.isHidden = next.error == nil
@@ -245,8 +251,11 @@ final class ColumnList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
             cache.clear()
             table.reloadData()
         }
-        if let selected = next.selected, reload || selectionMoved {
-            table.scrollRowToVisible(Int(selected))
+        if let selected = next.selected, selected < next.rowCount {
+            shade.place(table.rect(ofRow: Int(selected)).insetBy(dx: Island.Row.inset, dy: 0), moving: same)
+            if reload || selectionMoved { table.scrollRowToVisible(Int(selected)) }
+        } else {
+            shade.place(nil, moving: false)
         }
     }
 
@@ -265,16 +274,13 @@ final class ColumnList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let view = (tableView.makeView(withIdentifier: FileRowView.identifier, owner: nil) as? FileRowView) ?? FileRowView()
         view.identifier = FileRowView.identifier
-        view.cursor = self.row(row)?.cursor ?? false
-        view.focused = false
-        view.marked = false
-        view.colors = colors
+        view.show(marked: false, above: false, below: false, colors: colors)
         return view
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row ix: Int) -> NSView? {
         guard let row = row(ix), let general else { return nil }
-        let style = RowStyle(row: row, cursor: row.cursor, focused: false, fontSize: CGFloat(general.fontSize), colors: colors)
+        let style = RowStyle(row: row, fontSize: CGFloat(general.fontSize), colors: colors, facets: facets)
         let cell = (tableView.makeView(withIdentifier: NameCell.identifier, owner: nil) as? NameCell) ?? NameCell()
         cell.show(row, style: style, icons: general.showIcons, chevron: true)
         return cell
@@ -302,35 +308,36 @@ final class ColumnTableView: NSTableView {
     }
 }
 
-/// The column right of a file: what it is.
+/// The column right of a file: what it is, in the way of an inspector, the
+/// small name of a thing over its value.
 struct FileInfoView: View {
     let row: Row?
-    let colors: ContentColors
+    let facets: FolderFacets
+    let theme: Island.Theme
 
     var body: some View {
         if let row {
-            VStack(spacing: 10) {
-                Image(systemName: row.icon.symbol)
-                    .font(.system(size: 56, weight: .light))
-                    .foregroundStyle(Color(nsColor: row.isDir ? colors.folder : colors.secondary))
-                    .padding(.top, 36)
-                Text(row.name)
-                    .font(.headline)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(4)
-                    .textSelection(.enabled)
-                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Image(systemName: row.symbol)
+                        .font(.system(size: 40, weight: .light))
+                        .foregroundStyle(row.isDir ? theme.color { $0[facets.of(row.name)] } : theme.color(\.dim))
+                        .padding(.bottom, 4)
+                        .accessibilityHidden(true)
+                    Text(row.name)
+                        .islandText(.rowStrong)
+                        .foregroundStyle(theme.color(\.text))
+                        .lineLimit(4)
+                        .textSelection(.enabled)
                     if !row.ext.isEmpty { line("Kind", "\(row.ext.uppercased()) file") }
                     if !row.isDir { line("Size", row.size) }
                     if !row.date.isEmpty { line("Modified", row.date) }
                     if !row.mode.isEmpty { line("Permissions", row.mode) }
                     if let link = row.link { line("Link", link) }
                 }
-                .font(.caption)
-                Spacer()
+                .padding(Island.Row.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement(children: .combine)
         } else {
             Color.clear
@@ -338,9 +345,9 @@ struct FileInfoView: View {
     }
 
     private func line(_ label: String, _ value: String) -> some View {
-        GridRow {
-            Text(label).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
-            Text(value).monospacedDigit()
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label).islandText(.caption).foregroundStyle(theme.color(\.dim))
+            Text(value).font(Island.Text.number.font).foregroundStyle(theme.color(\.text)).textSelection(.enabled)
         }
     }
 }

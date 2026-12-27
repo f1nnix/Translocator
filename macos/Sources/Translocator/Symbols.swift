@@ -5,7 +5,7 @@ extension IconKind {
     var symbol: String {
         switch self {
         case .parent: "arrow.turn.left.up"
-        case .folder: "folder.fill"
+        case .folder: "folder"
         case .folderSymlink: "folder.badge.questionmark"
         case .fileSymlink: "link"
         case .special: "gearshape"
@@ -46,14 +46,16 @@ extension FolderIcon {
     }
 }
 
-extension ToastKind {
+extension Row {
+    /// The core's kind of icon; a program without an extension has a
+    /// plain file's there.
     var symbol: String {
-        switch self {
-        case .info: "info.circle.fill"
-        case .success: "checkmark.circle.fill"
-        case .error: "exclamationmark.triangle.fill"
-        }
+        icon == .file && executable && !isDir ? IconKind.script.symbol : icon.symbol
     }
+}
+
+extension BookmarkItem {
+    var symbol: String { local ? "folder" : "server.rack" }
 }
 
 extension Side {

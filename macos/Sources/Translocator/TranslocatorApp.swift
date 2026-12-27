@@ -10,6 +10,7 @@ struct TranslocatorApp: App {
             MainWindow()
                 .environment(store)
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 820)
         .windowResizability(.contentMinSize)
         // Opens at launch even when the system has saved state for this
@@ -17,21 +18,13 @@ struct TranslocatorApp: App {
         .defaultLaunchBehavior(.presented)
         .commands { AppCommands(store: store) }
 
-        // STUB windows: see Areas/EditorWindow.swift and Areas/SettingsWindow.swift.
         WindowGroup("Editor", id: "editor", for: UInt64.self) { $id in
             if let id {
                 EditorWindow(id: id).environment(store)
             }
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 960, height: 720)
-
-        // The scene's own "Settings…" item would open the window directly,
-        // with a fixed ⌘,: the app menu has the core's (AppCommands), with
-        // the user's key, and the core asks for the window.
-        Settings {
-            SettingsWindow().environment(store)
-        }
-        .commandsRemoved()
     }
 }
 

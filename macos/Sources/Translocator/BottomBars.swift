@@ -1,29 +1,33 @@
 import AppKit
+import Islands
 import SwiftUI
 
-/// The command line: the prompt, the field, and the console toggle.
+/// The command line: the prompt, the field, and the console's button.
 struct CommandLineBar: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.island) private var theme
     @State private var text = ""
     @FocusState private var focused: Bool
+
+    private static let font = Font.system(size: Island.Text.small.size, design: .monospaced)
 
     var body: some View {
         HStack(spacing: 8) {
             Text(store.snapshot.prompt)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(store.snapshot.promptElevated ? .red : .secondary)
+                .font(Self.font)
+                .foregroundStyle(theme.color(store.snapshot.promptElevated ? \.error : \.dim))
                 .lineLimit(1)
                 .truncationMode(.head)
                 .frame(maxWidth: 420, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: false)
                 .accessibilityLabel("Prompt \(store.snapshot.prompt)")
-            TextField("Run a command in the active folder…", text: $text)
+            TextField("Run a command in this folder", text: $text, prompt: prompt)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12, design: .monospaced))
+                .font(Self.font)
+                .foregroundStyle(theme.color(\.text))
                 .focused($focused)
-                .onSubmit {
-                    store.send(.commandLine(input: .run(text: text)))
-                }
+                .disabled(store.isCovered)
+                .onSubmit { store.send(.commandLine(input: .run(text: text))) }
                 .onExitCommand {
                     // The command line's own keys: Escape goes back to the list.
                     if case .command(let command)? = store.keys.target(spelling: "escape", in: .commandLine) {
@@ -31,20 +35,20 @@ struct CommandLineBar: View {
                     }
                 }
                 .accessibilityLabel("Command line")
-            Button {
+            IconButton(store.snapshot.consoleShown ? "Hide the console" : "Show the console", "apple.terminal",
+                       key: store.keys.label("toggle-console"), isOn: store.snapshot.consoleShown) {
                 store.command(.toggleConsole)
-            } label: {
-                Image(systemName: "apple.terminal")
-                    .symbolVariant(store.snapshot.consoleShown ? .fill : .none)
             }
-            .buttonStyle(.borderless)
-            .help("Console output\(store.keys.label("toggle-console").map { " (\($0))" } ?? "")")
-            .accessibilityLabel(store.snapshot.consoleShown ? "Hide the console" : "Show the console")
         }
-        .padding(.horizontal, 8)
-        .frame(height: 30)
+        .padding(.leading, Island.Row.text)
+        .padding(.trailing, Island.Button.edge)
+        .frame(height: Island.Row.foot)
         .onChange(of: store.commandLineFocus) { focused = true }
         .onChange(of: store.snapshot.cmdlineClears) { text = "" }
+    }
+
+    private var prompt: Text {
+        Text("Run a command in this folder").foregroundStyle(theme.color(\.faint))
     }
 }
 
@@ -52,17 +56,19 @@ struct CommandLineBar: View {
 /// the end.
 struct ConsoleView: NSViewRepresentable {
     let text: String
-    /// The content layer's scheme (`Theme`), read here so a change redraws.
+    /// Read here so that a change of theme redraws it.
     var colors = Theme.shared.colors
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
         if let view = scroll.documentView as? NSTextView {
+            view.drawsBackground = false
             view.isEditable = false
             view.isSelectable = true
             view.isRichText = false
-            view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-            view.textContainerInset = NSSize(width: 6, height: 6)
+            view.font = .monospacedSystemFont(ofSize: Island.Text.small.size, weight: .regular)
+            view.textContainerInset = NSSize(width: Island.Row.text - 5, height: Island.Page.blockY)
             view.setAccessibilityLabel("Console")
         }
         return scroll
@@ -70,11 +76,7 @@ struct ConsoleView: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? NSTextView else { return }
-        if view.backgroundColor != colors.background {
-            view.backgroundColor = colors.background
-            view.textColor = colors.text
-            view.insertionPointColor = colors.text
-        }
+        if view.textColor != colors.text { view.textColor = colors.text }
         guard view.string != text else { return }
         view.string = text
         view.scrollToEndOfDocument(nil)
@@ -84,153 +86,130 @@ struct ConsoleView: NSViewRepresentable {
 /// The first running job under the panes, with the count of the others.
 struct JobsStrip: View {
     @Environment(AppStore.self) private var store
-    @Binding var jobsShown: Bool
+    @Environment(\.island) private var theme
 
     var body: some View {
         let running = store.snapshot.jobs.filter { $0.state == .running }
-        if let job = running.first {
-            VStack(spacing: 0) {
-                Divider()
+        ZStack {
+            // The panel of the jobs says the same, and more.
+            if let job = running.first, !store.snapshot.jobsOpen {
                 HStack(spacing: 12) {
                     Text(job.title)
+                        .foregroundStyle(theme.color(\.text))
                         .lineLimit(1)
-                        .frame(width: 260, alignment: .leading)
-                    JobProgress(job: job)
-                    Text(job.short)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 260, alignment: .leading)
+                    ProgressLine(fraction: job.fraction.map(Double.init))
+                    Text(job.short).font(Island.Text.number.font).foregroundStyle(theme.color(\.dim)).fixedSize()
                     if running.count > 1 {
-                        Button("+\(running.count - 1)") { store.command(.toggleJobs) }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("\(running.count - 1) more jobs")
+                        Button("\(running.count - 1) more") { store.command(.toggleJobs) }
+                            .buttonStyle(.words)
+                            .focusable(false)
                     }
-                    Button {
-                        store.send(.jobs(input: .cancel(job: job.id)))
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Cancel")
-                    .accessibilityLabel("Cancel \(job.title)")
+                    IconButton("Cancel \(job.title)", "xmark") { store.send(.jobs(input: .cancel(job: job.id))) }
                 }
-                .font(.caption)
-                .padding(.horizontal, 8)
-                .frame(height: 28)
+                .islandText(.small)
+                .padding(.leading, Island.Row.text)
+                .padding(.trailing, Island.Button.edge)
+                .frame(height: Island.Row.foot)
+                .transition(.opacity)
             }
         }
+        .animation(Motion.move, value: running.isEmpty || store.snapshot.jobsOpen)
     }
 }
 
-struct JobProgress: View {
-    let job: JobSnapshot
-
-    var body: some View {
-        if let fraction = job.fraction {
-            ProgressView(value: Double(fraction))
-                .controlSize(.small)
-        } else {
-            ProgressView()
-                .progressViewStyle(.linear)
-                .controlSize(.small)
-        }
-    }
-}
-
-/// Every listed job, newest first, in the toolbar's popover (⌘J).
-///
-/// As narrow as Safari's downloads: the popover hangs centred under the
-/// Jobs button, which sits about 150 points from the window's right edge,
-/// so a wider one would stick out past the window.
-struct JobsList: View {
+/// Every job, the newest first (⌘J): the panel at the right.
+struct JobsPanel: View {
     @Environment(AppStore.self) private var store
-    static let width: CGFloat = 290
+    @Environment(\.island) private var theme
 
     var body: some View {
         let jobs = store.snapshot.jobs
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Jobs").font(.headline)
+        let finished = jobs.contains { $0.state != .running }
+        VStack(spacing: 0) {
+            Bar {
+                Text("Jobs")
+                    .islandText(.rowStrong)
+                    .foregroundStyle(theme.color(\.text))
+                    .padding(.leading, Island.Row.text - Island.Button.edge)
+                    .allowsHitTesting(false)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button("Clear finished") { store.send(.jobs(input: .clearFinished)) }
+                    .buttonStyle(.words)
+                    .focusable(false)
+                    .opacity(finished ? 1 : 0)
+                    .disabled(!finished)
+                    .animation(Motion.fade, value: finished)
+            }
             if jobs.isEmpty {
-                Text("No jobs yet. Copies, moves and deletions run here.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 12)
+                EmptyNote("Copies, moves and deletions run here")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(jobs.reversed(), id: \.id) { job in
-                            JobRow(job: job)
-                            Divider()
+                            JobRow(job: job).transition(.opacity)
                         }
                     }
+                    .animation(Motion.move, value: jobs.map(\.id))
                 }
-                .frame(maxHeight: 420)
-            }
-            if jobs.contains(where: { $0.state != .running }) {
-                HStack {
-                    Spacer()
-                    Button("Clear Finished") { store.send(.jobs(input: .clearFinished)) }
-                        .fixedSize()
-                }
+                .frame(maxHeight: .infinity)
             }
         }
-        .padding(14)
-        .frame(width: Self.width, alignment: .leading)
+        .background(theme.color(\.host))
+        .overlay(alignment: .leading) { Line(direction: .down) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Jobs")
     }
 }
 
-struct JobRow: View {
+private struct JobRow: View {
     let job: JobSnapshot
     @Environment(AppStore.self) private var store
+    @Environment(\.island) private var theme
 
     var body: some View {
         let running = job.state == .running
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
+            HStack(spacing: 4) {
                 Text(job.title)
+                    .islandText(.rowStrong)
+                    .foregroundStyle(theme.color(\.text))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(job.title)
-                Spacer(minLength: 4)
+                Spacer(minLength: 0)
                 if running {
-                    Button {
-                        store.send(.jobs(input: .cancel(job: job.id)))
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Cancel")
-                    .accessibilityLabel("Cancel \(job.title)")
+                    IconButton("Cancel \(job.title)", "xmark") { store.send(.jobs(input: .cancel(job: job.id))) }
+                        .padding(.vertical, -5)
+                        .transition(.opacity)
                 }
             }
-            if running { JobProgress(job: job) }
+            if running {
+                ProgressLine(fraction: job.fraction.map(Double.init)).transition(.opacity)
+            }
             Text(job.detail)
-                .font(.caption)
-                .foregroundStyle(color)
-                .lineLimit(2)
-            if running && !job.current.isEmpty {
-                Text(job.current)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                .foregroundStyle(theme.color(job.state == .failed ? \.error : \.dim))
+                .lineLimit(job.state == .failed ? 6 : 2)
+                .textSelection(.enabled)
+            if running, !job.current.isEmpty {
+                Text(job.current).foregroundStyle(theme.color(\.dim)).lineLimit(1).truncationMode(.middle)
             }
         }
-        .padding(.vertical, 6)
+        .islandText(.small)
+        .animation(Motion.move, value: running)
+        .padding(.leading, Island.Row.text)
+        .padding(.trailing, Island.Button.edge)
+        .padding(.vertical, Island.Row.firstTop)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
-
-    private var color: Color {
-        switch job.state {
-        case .failed: .red
-        case .cancelled: .orange
-        case .done: .green
-        case .running: .secondary
-        }
-    }
 }
 
-/// F2…F9 with the keys they answer to now.
+/// F2…F9 with the keys they answer to now. Where they don't fit the names
+/// stay, and in the narrowest window neither does.
 struct FunctionBar: View {
     @Environment(AppStore.self) private var store
 
@@ -246,29 +225,49 @@ struct FunctionBar: View {
     ]
 
     var body: some View {
-        HStack(spacing: 2) {
+        ViewThatFits(in: .horizontal) {
+            row(keys: true)
+            row(keys: false)
+            Color.clear.frame(height: 0)
+        }
+        .padding(.horizontal, Island.Row.inset)
+        .padding(.bottom, Island.Row.inset)
+    }
+
+    private func row(keys: Bool) -> some View {
+        HStack(spacing: 0) {
             ForEach(Self.keys, id: \.0) { id, label, command in
-                let key = store.keys.label(id)
-                Button {
-                    store.command(command)
-                } label: {
-                    HStack(spacing: 4) {
-                        if let key {
-                            Text(key)
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        Text(label).font(.system(size: 12))
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(key.map { "\(label), \($0)" } ?? label)
+                FunctionButton(label: label, key: store.keys.label(id), showsKey: keys) { store.command(command) }
             }
         }
-        .padding(.horizontal, 4)
-        .frame(height: 26)
-        .background(.bar)
+    }
+}
+
+private struct FunctionButton: View {
+    let label: String
+    let key: String?
+    let showsKey: Bool
+    let action: () -> Void
+    @State private var over = false
+    @Environment(\.island) private var theme
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if showsKey, let key { Text(key).islandText(.caption).foregroundStyle(theme.color(\.dim)) }
+                Text(label).islandText(.small).foregroundStyle(theme.color(\.text))
+            }
+            .fixedSize()
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity)
+            .frame(height: Island.Button.height)
+            .background(over ? theme.color(\.row) : .clear, in: .rect(cornerRadius: Island.Radius.control, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .onHover { over = $0 }
+        .animation(Motion.shade, value: over)
+        .accessibilityLabel(key.map { "\(label), \($0)" } ?? label)
     }
 }

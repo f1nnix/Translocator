@@ -1,4 +1,5 @@
 import AppKit
+import Islands
 import SwiftUI
 
 /// A pane in the icon view: the rows of the list, as icons wrapped to the
@@ -11,8 +12,8 @@ struct FileGrid: NSViewRepresentable {
     let side: Side
     let pane: PaneSnapshot
     let general: GeneralSettings
-    let active: Bool
-    /// Read here so that a change of colour scheme updates the icons.
+    let facets: FolderFacets
+    /// Read here so that a change of theme updates the icons.
     var colors = Theme.shared.colors
     @Environment(AppStore.self) private var store
 
@@ -22,12 +23,12 @@ struct FileGrid: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = context.coordinator.makeScroll()
-        context.coordinator.apply(pane: pane, general: general, colors: colors)
+        context.coordinator.apply(pane: pane, general: general, colors: colors, facets: facets)
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.apply(pane: pane, general: general, colors: colors)
+        context.coordinator.apply(pane: pane, general: general, colors: colors, facets: facets)
     }
 }
 
@@ -39,7 +40,9 @@ final class FileGridCoordinator: NSObject, NSCollectionViewDataSource, NSCollect
     private let layout = NSCollectionViewFlowLayout()
     private(set) var pane: PaneSnapshot?
     private var general: GeneralSettings?
-    private var colors = ContentColors.system
+    private var colors = Theme.shared.colors
+    private var facets = FolderFacets()
+    private let shade = CursorShade()
     private var cache = RowCache()
     /// Icons per row, as last told to the core.
     private(set) var perRow = 0
@@ -70,16 +73,22 @@ final class FileGridCoordinator: NSObject, NSCollectionViewDataSource, NSCollect
         grid.registerForDraggedTypes(PaneDrop.types)
         grid.setDraggingSourceOperationMask([.copy], forLocal: false)
         grid.setAccessibilityLabel("\(side.name) pane files")
+        grid.backgroundColors = [.clear]
+        shade.attach(to: grid)
         let scroll = NSScrollView()
         scroll.documentView = grid
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
-        scroll.drawsBackground = true
+        scroll.drawsBackground = false
         scroll.postsFrameChangedNotifications = true
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: NSView.frameDidChangeNotification, object: scroll, queue: .main) {
-            [weak self] _ in MainActor.assumeIsolated { self?.updatePerRow() }
+            [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updatePerRow()
+                self?.laidOut()
+            }
         })
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
@@ -94,12 +103,13 @@ final class FileGridCoordinator: NSObject, NSCollectionViewDataSource, NSCollect
         return scroll
     }
 
-    func apply(pane next: PaneSnapshot, general nextGeneral: GeneralSettings, colors nextColors: ContentColors) {
+    func apply(pane next: PaneSnapshot, general nextGeneral: GeneralSettings, colors nextColors: Shades,
+               facets nextFacets: FolderFacets) {
         guard let grid else { return }
         let old = pane
         pane = next
         var reload = old == nil || old!.listingVersion != next.listingVersion || old!.rowCount != next.rowCount
-            || old!.tabId != next.tabId || colors != nextColors
+            || old!.tabId != next.tabId || colors != nextColors || facets != nextFacets
         if general != nextGeneral {
             if general?.fontSize != nextGeneral.fontSize || general?.showIcons != nextGeneral.showIcons {
                 reload = true
@@ -110,14 +120,14 @@ final class FileGridCoordinator: NSObject, NSCollectionViewDataSource, NSCollect
             general = nextGeneral
         }
         colors = nextColors
-        grid.backgroundColors = [nextColors.background]
-        grid.enclosingScrollView?.backgroundColor = nextColors.background
+        facets = nextFacets
+        shade.paint(nextColors, focused: focused)
+        paintDrop()
         if reload {
             cache.clear()
             grid.reloadData()
-        } else if let old, old.cursor != next.cursor {
-            redraw([Int(old.cursor), Int(next.cursor)])
         }
+        placeShade(moving: old?.tabId == next.tabId && old?.path == next.path && old?.conn == next.conn)
         let cursor = Int(next.cursor)
         if cursor < Int(next.rowCount), reload || old?.cursor != next.cursor {
             grid.scrollToItems(at: [IndexPath(item: cursor, section: 0)], scrollPosition: .nearestHorizontalEdge)
@@ -147,18 +157,38 @@ final class FileGridCoordinator: NSObject, NSCollectionViewDataSource, NSCollect
         return UInt32(max(rows - 1, 1) * max(perRow, 1))
     }
 
-    func redraw(_ items: [Int]) {
+    private func placeShade(moving: Bool) {
         guard let grid, let pane else { return }
-        for ix in items where ix >= 0 && ix < Int(pane.rowCount) {
-            if let item = grid.item(at: IndexPath(item: ix, section: 0)) as? GridItem {
-                configure(item, ix)
-            }
+        let cursor = Int(pane.cursor)
+        let rect = cursor < Int(pane.rowCount)
+            ? layout.layoutAttributesForItem(at: IndexPath(item: cursor, section: 0))?.frame : nil
+        shade.place(rect, moving: moving)
+        for item in grid.visibleItems() {
+            guard let ix = grid.indexPath(for: item)?.item else { continue }
+            item.view.setAccessibilitySelected(ix == cursor)
         }
     }
 
+    /// The width changed, and with it where every icon is.
+    func laidOut() {
+        layout.invalidateLayout()
+        grid?.layoutSubtreeIfNeeded()
+        placeShade(moving: false)
+    }
+
+    /// Something that can be dropped here is over the icons.
+    var isDropTarget = false {
+        didSet { if isDropTarget != oldValue { paintDrop() } }
+    }
+
+    private func paintDrop() {
+        guard let scroll = grid?.enclosingScrollView else { return }
+        scroll.drawsBackground = isDropTarget
+        scroll.backgroundColor = isDropTarget ? colors.selection : .clear
+    }
+
     func focusChanged() {
-        guard let pane else { return }
-        redraw([Int(pane.cursor)])
+        shade.paint(colors, focused: focused)
         store.listFocusChanged(side, focused: focused)
     }
 
@@ -172,10 +202,8 @@ final class FileGridCoordinator: NSObject, NSCollectionViewDataSource, NSCollect
 
     private func configure(_ item: GridItem, _ ix: Int) {
         guard let row = row(ix), let pane, let general else { return }
-        let cursor = Int(pane.cursor) == ix
-        let style = RowStyle(row: row, cursor: cursor, focused: cursor && focused, fontSize: CGFloat(general.fontSize),
-                             colors: colors)
-        item.show(row, style: style, cursor: cursor)
+        let style = RowStyle(row: row, fontSize: CGFloat(general.fontSize), colors: colors, facets: facets)
+        item.show(row, style: style, cursor: Int(pane.cursor) == ix)
     }
 
     func numberOfSections(in collectionView: NSCollectionView) -> Int { 1 }
@@ -218,7 +246,7 @@ final class FileGridView: NSCollectionView, PaneFocusable {
     private var side: Side? { coordinator?.side }
     private var store: AppStore? { coordinator?.store }
 
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { !(store?.isCovered ?? false) }
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
@@ -234,7 +262,7 @@ final class FileGridView: NSCollectionView, PaneFocusable {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window != nil, let store, let side, store.snapshot.active == side,
+        guard window != nil, let store, let side, store.snapshot.active == side, !store.isCovered,
               store.focusedPane == nil || store.focusedPane == side else { return }
         DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.takeFocus() } }
     }
@@ -297,6 +325,22 @@ final class FileGridView: NSCollectionView, PaneFocusable {
         PaneDrag.mask(context)
     }
 
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let operation = super.draggingEntered(sender)
+        if let side { coordinator?.isDropTarget = !PaneDrop.validate(sender, side: side).isEmpty }
+        return operation
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        super.draggingExited(sender)
+        coordinator?.isDropTarget = false
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        super.draggingEnded(sender)
+        coordinator?.isDropTarget = false
+    }
+
     func popUpLocations() {
         guard let store, let side else { return }
         takeFocus()
@@ -319,7 +363,7 @@ final class GridItem: NSCollectionViewItem {
         name.translatesAutoresizingMaskIntoConstraints = false
         name.alignment = .center
         name.maximumNumberOfLines = 2
-        name.lineBreakMode = .byTruncatingMiddle
+        name.lineBreakMode = .byWordWrapping
         name.cell?.truncatesLastVisibleLine = true
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         plate.addSubview(icon)
@@ -339,21 +383,13 @@ final class GridItem: NSCollectionViewItem {
         name.stringValue = row.name
         name.font = style.font
         name.textColor = style.text
-        let config = NSImage.SymbolConfiguration(pointSize: 30, weight: .regular)
-        icon.image = symbolImage(row.icon.symbol)?.withSymbolConfiguration(config)
+        let config = NSImage.SymbolConfiguration(pointSize: 28, weight: .light)
+        icon.image = symbolImage(row.symbol)?.withSymbolConfiguration(config)
         icon.contentTintColor = style.icon
-        plate.fill =
-            if cursor && style.focused { style.colors.cursor }
-            else if cursor { style.colors.cursorInactive }
-            else if row.marked { style.colors.markedBackground }
-            else { nil }
-        plate.alphaValue = style.alpha
-        var description = row.isParent ? "Enclosing folder" : row.name
-        if row.isDir && !row.isParent { description += ", folder" }
-        if row.marked { description += ", marked" }
+        plate.fill = row.marked ? style.colors.selection : nil
         plate.setAccessibilityElement(true)
         plate.setAccessibilityRole(.cell)
-        plate.setAccessibilityLabel(description)
+        plate.setAccessibilityLabel(row.spoken)
         plate.setAccessibilitySelected(cursor)
     }
 }
@@ -364,7 +400,7 @@ final class GridPlate: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let fill else { return }
         fill.setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8).fill()
+        NSBezierPath(roundedRect: bounds, xRadius: Island.Radius.row, yRadius: Island.Radius.row).fill()
     }
 
     // Clicks belong to the grid, which turns them into core input.

@@ -13,12 +13,15 @@ let package = Package(
     targets: [
         // The Rust core as a static library, with its C header and module map.
         .binaryTarget(name: "TLCoreFFI", path: "build/TLCoreFFI.xcframework"),
+        // The look shared by our programs: sizes, colours, times. A copy,
+        // taken by update-islands.sh.
+        .target(name: "Islands", path: "Sources/Islands"),
         // The app, with the generated UniFFI bindings in Core/. They are not
         // a target of their own: Xcode 26's build system cannot link a
         // library target over a binary one (`library not found for -ltl_ffi`).
         .executableTarget(
             name: "Translocator",
-            dependencies: ["TLCoreFFI"],
+            dependencies: ["TLCoreFFI", "Islands"],
             path: "Sources/Translocator",
             linkerSettings: [
                 .linkedFramework("Security"),

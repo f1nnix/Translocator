@@ -1,4 +1,5 @@
 import AppKit
+import Islands
 import SwiftUI
 
 /// The text view of the viewer, the editor and quick look: an `NSTextView`
@@ -71,60 +72,30 @@ final class CodeHandle {
 // MARK: - colours
 
 /// What each kind of highlighted text is drawn in, with the text view's
-/// own colours. Built from the content scheme (`Theme`): a scheme's ANSI
-/// colours, or for the system's own scheme an Xcode-like palette that
-/// follows the appearance by itself.
+/// own colours: the theme's, and for code those that are the same in all.
 struct SyntaxPalette: Equatable {
     var text: NSColor
     var background: NSColor
-    /// The ruler's numbers, background and edge.
     var lineNumber: NSColor
-    var gutter: NSColor
-    var gutterEdge: NSColor
+    var accent: NSColor
     var kinds: [HighlightKind: NSColor]
 
     func color(_ kind: HighlightKind) -> NSColor { kinds[kind] ?? text }
 
-    init(_ c: ContentColors) {
+    init(_ c: Shades) {
         text = c.text
-        background = c.background
-        lineNumber = c.secondary.withAlphaComponent(0.8)
-        gutter = c.background
-        gutterEdge = c.border
-        if c.isSystem {
-            kinds = SyntaxPalette.xcode
-        } else {
-            kinds = [
-                .keyword: c.magenta, .string: c.green, .escape: c.cyan, .number: c.yellow,
-                .constant: c.yellow, .comment: c.secondary, .function: c.blue, .type: c.cyan,
-                .property: c.red, .punctuation: c.text.withAlphaComponent(0.7), .operator: c.text,
-                .tag: c.red, .attribute: c.yellow, .heading: c.blue, .link: c.cyan, .literal: c.green,
-                .inserted: c.green, .deleted: c.red,
-            ]
-        }
-    }
-
-    /// Xcode's default light and dark colours, resolved at draw time.
-    private static let xcode: [HighlightKind: NSColor] = {
-        func pair(_ light: UInt32, _ dark: UInt32) -> NSColor {
-            NSColor(name: nil) { appearance in
-                let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-                return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
-                               blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
-            }
-        }
-        return [
-            .keyword: pair(0x9B2393, 0xFF7AB2), .string: pair(0xC41A16, 0xFF8170),
-            .escape: pair(0xB5520F, 0xFFA14F), .number: pair(0x1C00CF, 0xD9C97C),
-            .constant: pair(0x6C36A9, 0xB281EB), .comment: pair(0x5D6C79, 0x7F8C98),
-            .function: pair(0x326D74, 0x67B7A4), .type: pair(0x3900A0, 0xDABAFF),
-            .property: pair(0x0F68A0, 0x4EB0CC), .punctuation: .secondaryLabelColor,
-            .operator: .labelColor, .tag: pair(0x0B4F79, 0x5DD8FF),
-            .attribute: pair(0x815F03, 0xBF8555), .heading: pair(0x0B4F79, 0x5DD8FF),
-            .link: .linkColor, .literal: pair(0xC41A16, 0xFF8170),
-            .inserted: .systemGreen, .deleted: .systemRed,
+        background = c.host
+        lineNumber = c.faint
+        accent = c.accent
+        let code = CodeColors(dark: c.isDark)
+        kinds = [
+            .keyword: code.keyword, .string: code.string, .escape: code.number, .number: code.number,
+            .constant: code.number, .comment: c.faint, .function: code.function, .type: code.type,
+            .property: code.property, .punctuation: c.dim, .operator: c.dim, .tag: code.keyword,
+            .attribute: code.property, .heading: code.function, .link: code.function, .literal: code.string,
+            .inserted: code.string, .deleted: c.error,
         ]
-    }()
+    }
 }
 
 // MARK: - the controller
@@ -157,7 +128,7 @@ final class CodeController: NSObject, NSTextViewDelegate, NSTextStorageDelegate,
     private var pending: Task<Void, Never>?
     private var scrollObserver: NSObjectProtocol?
 
-    static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+    static let font = NSFont.monospacedSystemFont(ofSize: Island.Text.code.size, weight: .regular)
     private static let marker = NSAttributedString.Key("TLHighlighted")
 
     var text: String { textView.string }
@@ -274,7 +245,7 @@ final class CodeController: NSObject, NSTextViewDelegate, NSTextStorageDelegate,
         palette = next
         colors = next.kinds
         textView.backgroundColor = next.background
-        textView.insertionPointColor = next.text
+        textView.insertionPointColor = next.accent
         textView.textColor = next.text
         textView.typingAttributes[.foregroundColor] = next.text
         scrollView.backgroundColor = next.background
@@ -446,13 +417,13 @@ final class LineNumberRuler: NSRulerView {
     var lineCount = 1 {
         didSet {
             let digits = max(3, String(lineCount).count)
-            let width = ceil(CGFloat(digits) * digitWidth + 14)
+            let width = ceil(CGFloat(digits) * digitWidth + Island.Row.text + 10)
             if abs(ruleThickness - width) > 0.5 { ruleThickness = width }
             needsDisplay = true
         }
     }
 
-    private let font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+    private let font = NSFont.monospacedDigitSystemFont(ofSize: Island.Text.caption.size, weight: .regular)
     private lazy var digitWidth = ("8" as NSString).size(withAttributes: [.font: font]).width
     /// A character index and the number of the line it is on.
     private var anchor = (index: 0, line: 1)
@@ -460,7 +431,7 @@ final class LineNumberRuler: NSRulerView {
     override init(scrollView: NSScrollView?, orientation: NSRulerView.Orientation) {
         super.init(scrollView: scrollView, orientation: orientation)
         clipsToBounds = true
-        ruleThickness = 36
+        ruleThickness = 44
     }
 
     required init(coder: NSCoder) { fatalError("not used") }
@@ -506,10 +477,8 @@ final class LineNumberRuler: NSRulerView {
 
     override func draw(_ dirtyRect: NSRect) {
         let palette = palette
-        (palette?.gutter ?? .textBackgroundColor).setFill()
+        (palette?.background ?? .textBackgroundColor).setFill()
         dirtyRect.fill()
-        (palette?.gutterEdge ?? .separatorColor).setFill()
-        NSRect(x: bounds.maxX - 1, y: dirtyRect.minY, width: 1, height: dirtyRect.height).fill()
 
         guard let textView, let layout = textView.layoutManager, let container = textView.textContainer,
               let storage = textView.textStorage else { return }
@@ -522,7 +491,7 @@ final class LineNumberRuler: NSRulerView {
             let label = String(line) as NSString
             let size = label.size(withAttributes: attributes)
             let y = convert(NSPoint(x: 0, y: top + origin.y), from: textView).y
-            label.draw(at: NSPoint(x: ruleThickness - size.width - 7, y: y + (height - size.height) / 2),
+            label.draw(at: NSPoint(x: ruleThickness - size.width - 10, y: y + (height - size.height) / 2),
                        withAttributes: attributes)
         }
 

@@ -1,3 +1,4 @@
+import Islands
 import SwiftUI
 
 /// The properties dialog (`DialogKindSnapshot.properties`), after the GPUI
@@ -13,14 +14,13 @@ struct PropertiesDialog: View {
     let dialog: PropertiesSnapshot
     @Environment(AppStore.self) private var store
 
+    @Environment(\.island) private var theme
+
     var body: some View {
-        DialogFrame(title: dialog.title, width: 520) {
+        FormCard(title: dialog.title, width: 480, cancel: cancel) {
             details
-            Divider()
             permissions
-            if dialog.canChown {
-                ownership
-            }
+            if dialog.canChown { ownership }
             if dialog.anyDir {
                 Toggle(dialog.recursiveLabel, isOn: Binding(
                     get: { dialog.recursive },
@@ -29,25 +29,36 @@ struct PropertiesDialog: View {
                 .toggleStyle(.checkbox)
             }
             if let note = dialog.elevatedNote {
-                Text(note).font(.caption).foregroundStyle(.red)
+                Text(note).islandText(.small).foregroundStyle(theme.color(\.error))
             }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { store.dialog(id, .cancel) }
-                    .keyboardShortcut(.cancelAction)
-                Button("Apply") { send(.apply) }
-                    .keyboardShortcut(.defaultAction)
+        } foot: {
+            Spacer(minLength: 0)
+            Button("Cancel", action: cancel).buttonStyle(.words)
+            Button("Apply") { send(.apply) }.buttonStyle(.filled)
+        }
+        .islandText(.row)
+        .foregroundStyle(theme.color(\.text))
+        .onCardKey { key in
+            switch key {
+            case .enter: send(.apply)
+            case .escape: cancel()
+            default: return key == .beside
             }
+            return true
         }
     }
 
+    private func cancel() { store.dialog(id, .cancel) }
+
+    /// As in an inspector: what it is, small and quiet, before its value.
     private var details: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 4) {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
             ForEach(dialog.details, id: \.self) { detail in
                 GridRow {
                     Text(detail.label)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 90, alignment: .leading)
+                        .islandText(.small)
+                        .foregroundStyle(theme.color(\.dim))
+                        .frame(width: 76, alignment: .leading)
                     Text(detail.value)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -59,41 +70,40 @@ struct PropertiesDialog: View {
     }
 
     private var permissions: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
                 GridRow {
-                    Color.clear.frame(width: 70, height: 1)
+                    Color.clear.frame(width: 76, height: 1)
                     ForEach(dialog.columns, id: \.self) { column in
-                        Text(column)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 50, alignment: .leading)
+                        Text(column).islandText(.caption).foregroundStyle(theme.color(\.dim)).frame(width: 56, alignment: .leading)
                     }
                 }
                 .accessibilityHidden(true)
                 ForEach(dialog.rows, id: \.label) { row in
                     GridRow {
-                        Text(row.label).frame(width: 70, alignment: .leading)
+                        Text(row.label).islandText(.small).foregroundStyle(theme.color(\.dim)).frame(width: 76, alignment: .leading)
                         ForEach(row.bits, id: \.bit) { bit in
                             checkbox(bit)
                                 .labelsHidden()
                                 .accessibilityLabel("\(row.label) \(bit.label.lowercased())")
-                                .frame(width: 50, alignment: .leading)
+                                .frame(width: 56, alignment: .leading)
                         }
                     }
                 }
             }
             HStack(spacing: 16) {
-                ForEach(dialog.specials, id: \.bit) { bit in
-                    checkbox(bit)
-                }
+                ForEach(dialog.specials, id: \.bit) { bit in checkbox(bit) }
+                Spacer(minLength: 0)
+                Text(dialog.modeText)
+                    .font(.system(size: Island.Text.small.size, design: .monospaced))
+                    .foregroundStyle(theme.color(\.dim))
+                    .textSelection(.enabled)
+                    .fixedSize()
+                    .accessibilityLabel("Mode \(dialog.modeText)")
             }
-            Text(dialog.modeText)
-                .font(.system(.body, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .accessibilityLabel("Mode \(dialog.modeText)")
         }
+        .padding(14)
+        .background(theme.color(\.fill), in: .rect(cornerRadius: Island.Radius.host, style: .continuous))
         .disabled(!dialog.canChmod)
     }
 
@@ -106,15 +116,15 @@ struct PropertiesDialog: View {
     }
 
     private var ownership: some View {
-        HStack(spacing: 8) {
-            Text("Owner").frame(width: 50, alignment: .leading)
+        HStack(spacing: 12) {
+            Text("Owner").islandText(.small).foregroundStyle(theme.color(\.dim)).frame(width: 76, alignment: .leading)
             CoreTextField(placeholder: "", core: dialog.owner) { send(.owner(name: $0)) }
+                .islandField()
                 .accessibilityLabel("Owner")
-                .frame(width: 150)
-            Text("Group").frame(width: 50, alignment: .leading).padding(.leading, 8)
+            Text("Group").islandText(.small).foregroundStyle(theme.color(\.dim))
             CoreTextField(placeholder: "", core: dialog.group) { send(.group(name: $0)) }
+                .islandField()
                 .accessibilityLabel("Group")
-                .frame(width: 150)
         }
     }
 

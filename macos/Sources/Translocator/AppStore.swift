@@ -2,7 +2,7 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// A transient banner in the main window.
+/// A line at the foot of the main window, there for a moment.
 struct Toast: Identifiable, Equatable {
     let id = UUID()
     let kind: ToastKind
@@ -31,11 +31,20 @@ final class AppStore {
     /// The key table with the user's keys, and lookups built from it.
     private(set) var keys: KeyMap
     private(set) var consoleText = ""
-    var toasts: [Toast] = []
+    /// One at a time: the latest.
+    private(set) var toast: Toast?
     /// The pane whose list has the keyboard, if any.
     var focusedPane: Side?
     /// Bumped to put the keyboard in the command line.
     private(set) var commandLineFocus = 0
+    /// What of the window is not the core's.
+    let window = WindowModel()
+
+    /// A dialog, the palette or the settings lie over the window: what is
+    /// under them takes no keys and no keyboard.
+    var isCovered: Bool {
+        !snapshot.dialogs.isEmpty || window.palette || window.settings != nil
+    }
 
     /// The file lists, for focus and the keyboard locations menu.
     @ObservationIgnored private var tables: [Side: WeakTable] = [:]
@@ -43,6 +52,8 @@ final class AppStore {
     @ObservationIgnored var openSettingsAction: (() -> Void)?
     @ObservationIgnored var openEditorAction: ((UInt64) -> Void)?
     @ObservationIgnored private var seen = Seen()
+    /// Where the core wants the keyboard once the window is free again.
+    @ObservationIgnored private var laterFocus: FocusTarget?
     @ObservationIgnored private var openEditors: Set<UInt64> = []
 
     private struct Seen {
@@ -109,6 +120,7 @@ final class AppStore {
 
     private func apply(_ next: Snapshot, initial: Bool) {
         let old = snapshot
+        let wasCovered = isCovered
         if initial || next.settings.keysVersion != old.settings.keysVersion {
             keys = KeyMap(core.keyTable())
         }
@@ -132,9 +144,10 @@ final class AppStore {
 
         if let request = next.focusRequest, request.serial != seen.focus {
             seen.focus = request.serial
-            switch request.target {
-            case .pane(let side): tables[side]?.table?.takeFocus()
-            case .commandLine: commandLineFocus += 1
+            if wasCovered || isCovered {
+                laterFocus = request.target
+            } else {
+                giveFocus(request.target)
             }
         }
         if let request = next.locationsRequest, request.serial != seen.locations[request.side] {
@@ -156,17 +169,36 @@ final class AppStore {
         openEditors = editors
     }
 
+    private func giveFocus(_ target: FocusTarget) {
+        switch target {
+        case .pane(let side): tables[side]?.table?.takeFocus()
+        case .commandLine: commandLineFocus += 1
+        }
+    }
+
+    /// The last thing that lay over the window is gone: the keyboard goes
+    /// where the core asked meanwhile, or back to where it was.
+    func uncovered(_ last: NSView?) {
+        if let target = laterFocus {
+            laterFocus = nil
+            giveFocus(target)
+        } else if let last, let window = last.window, last.acceptsFirstResponder {
+            window.makeFirstResponder(last)
+        } else {
+            giveFocus(.pane(side: snapshot.active))
+        }
+    }
+
     func perform(_ event: HostEvent) {
         switch event {
         case .toast(let kind, let message):
             let toast = Toast(kind: kind, message: message)
-            toasts.append(toast)
+            self.toast = toast
             NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                                  userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
-            if toasts.count > 4 { toasts.removeFirst(toasts.count - 4) }
             let seconds: Double = kind == .error ? 6 : 3.5
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
-                MainActor.assumeIsolated { self.toasts.removeAll { $0.id == toast.id } }
+                MainActor.assumeIsolated { if self.toast?.id == toast.id { self.toast = nil } }
             }
         case .clipboard(let text):
             NSPasteboard.general.clearContents()
@@ -200,17 +232,20 @@ final class AppStore {
             focusedPane = side
             if snapshot.active != side { send(.focus(side: side)) }
         } else if focusedPane == side {
+            // A view that goes says so after the one in its place has it.
+            if let view = tables[side]?.table as? NSView, let window = view.window, window.isKeyWindow,
+               window.firstResponder === view { return }
             focusedPane = nil
         }
     }
 
     /// Whether menu commands of a context can fire now: those of the file
     /// list only while it has the keyboard (so a text field keeps its
-    /// keys), those of the window while no dialog is up.
+    /// keys), those of the window while nothing lies over it.
     func enabled(_ context: KeyContext) -> Bool {
         switch context {
-        case .pane: return focusedPane != nil && snapshot.dialogs.isEmpty
-        case .workspace, .commandLine: return snapshot.dialogs.isEmpty
+        case .pane: return focusedPane != nil && !isCovered
+        case .workspace, .commandLine: return !isCovered
         case .editor, .global: return true
         }
     }
@@ -218,15 +253,17 @@ final class AppStore {
     /// The Edit menu's Cut, Copy, Paste and Select All: files in the list,
     /// text everywhere else.
     func editAction(_ command: Command, selector: Selector) {
-        if focusedPane != nil && snapshot.dialogs.isEmpty {
+        if focusedPane != nil && !isCovered {
             self.command(command)
         } else {
             NSApp.sendAction(selector, to: nil, from: nil)
         }
     }
 
-    func focusCommandLine() {
-        commandLineFocus += 1
+    /// One of the shell's own shortcuts as a label, unless the person gave
+    /// its keys to a command of the core.
+    func freeKey(_ key: ShellKeys.Key) -> String? {
+        keys.isBound(key.canonical) ? nil : key.pretty
     }
 
     func shutdown() {

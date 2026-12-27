@@ -1,4 +1,5 @@
 import AppKit
+import Islands
 
 /// The view of a pane that takes the keyboard: the list, the grid, or the
 /// column of the pane's own folder in the column view.
@@ -77,18 +78,29 @@ enum PaneDrag {
     }
 
     private static func image(_ label: String) -> NSImage {
+        let colors = Theme.shared.colors
         let text = NSAttributedString(string: label, attributes: [
-            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: NSColor.labelColor,
+            .font: Island.Text.rowStrong.native, .foregroundColor: colors.text,
         ])
-        let size = NSSize(width: min(text.size().width + 34, 320), height: 24)
+        let height = Island.Row.height
+        let size = NSSize(width: min(ceil(text.size().width) + 42, 320), height: height)
+        let config = NSImage.SymbolConfiguration(pointSize: Island.Icon.row, weight: .regular)
+            .applying(.init(paletteColors: [colors.dim]))
+        let icon = symbolImage("doc.on.doc")?.withSymbolConfiguration(config)
         return NSImage(size: size, flipped: false) { rect in
-            NSColor.windowBackgroundColor.withAlphaComponent(0.92).setFill()
-            NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6).fill()
-            NSColor.separatorColor.setStroke()
-            NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6).stroke()
-            symbolImage("doc.on.doc")?.draw(in: NSRect(x: 8, y: 5, width: 14, height: 14))
-            text.draw(in: NSRect(x: 26, y: 4, width: rect.width - 30, height: 16))
+            let shape = NSBezierPath(roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), xRadius: Island.Radius.row, yRadius: Island.Radius.row)
+            colors.floating.setFill()
+            shape.fill()
+            colors.line.setStroke()
+            shape.lineWidth = Island.Stroke.hairline
+            shape.stroke()
+            if let icon {
+                icon.draw(in: NSRect(x: 18 - icon.size.width / 2, y: rect.midY - icon.size.height / 2,
+                                     width: icon.size.width, height: icon.size.height))
+            }
+            let line = text.size().height
+            text.draw(with: NSRect(x: 32, y: rect.midY - line / 2, width: rect.width - 40, height: line),
+                      options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
             return true
         }
     }

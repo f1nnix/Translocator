@@ -1,4 +1,5 @@
 import AppKit
+import Islands
 import SwiftUI
 
 extension BookmarkField: Identifiable {
@@ -13,8 +14,8 @@ extension BookmarkRow: Identifiable {}
 /// Generic, like the core: the type picker (new bookmarks only), the name,
 /// then whatever fields the selected plugin declares, the advanced ones
 /// behind a disclosure. Validation, summaries and saving are the core's; the
-/// sheet only asks the system for a local path ("Choose…"). Every edit goes
-/// out as `Input.bookmarks(input:)` at once, and the sheet closes when the
+/// card only asks the system for a local path ("Choose"). Every edit goes
+/// out as `Input.bookmarks(input:)` at once, and the card closes when the
 /// core drops the dialog.
 struct BookmarkEditDialog: View {
     let id: UInt64
@@ -26,78 +27,86 @@ struct BookmarkEditDialog: View {
     @State private var revealed: Set<String> = []
     @FocusState private var focus: String?
 
+    @Environment(\.island) private var theme
+
     var body: some View {
-        DialogFrame(title: dialog.title, width: 560) {
+        FormCard(title: dialog.title, width: 560, cancel: cancel) {
             if dialog.isNew && dialog.plugins.count > 1 {
-                // Segments are all as wide as the longest name, so four
-                // long ones ("SSH (shell commands)") outgrow the sheet:
-                // then a pop-up menu, the same for every choice.
                 ViewThatFits(in: .horizontal) {
-                    typePicker
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .fixedSize()
-                    typePicker
-                        .pickerStyle(.menu)
-                        .fixedSize()
+                    Pills(items: dialog.plugins.map { .init(value: $0.id, title: $0.name) }, chosen: dialog.plugin) {
+                        send(.plugin(dialog: id, plugin: $0))
+                    }
+                    .padding(.leading, -9)
+                    typePicker.pickerStyle(.menu).labelsHidden().fixedSize()
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityLabel("Connection type")
             }
             if !dialog.description.isEmpty {
                 Text(dialog.description)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .islandText(.small)
+                    .foregroundStyle(theme.color(\.dim))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Form {
-                TextField("Name:", text: text("name", dialog.name) { send(.name(dialog: id, text: $0)) },
-                          prompt: Text(dialog.namePlaceholder))
-                    .focused($focus, equals: "name")
-                ForEach(dialog.fields) { field in
-                    row(field)
+            VStack(alignment: .leading, spacing: 10) {
+                line("Name") {
+                    TextField("Name", text: text("name", dialog.name) { send(.name(dialog: id, text: $0)) },
+                              prompt: prompt(dialog.namePlaceholder))
+                        .focused($focus, equals: "name")
+                        .islandField()
                 }
+                ForEach(dialog.fields) { field in row(field).transition(.opacity) }
             }
-            .formStyle(.columns)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(Motion.move, value: dialog.fields.map(\.key))
             if dialog.hasAdvanced {
                 Button {
                     send(.toggleAdvanced(dialog: id))
                 } label: {
-                    Label(dialog.advancedLabel, systemImage: dialog.advanced ? "chevron.down" : "chevron.right")
-                        .font(.callout)
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: Island.Icon.small, weight: .semibold))
+                            .rotationEffect(.degrees(dialog.advanced ? 90 : 0))
+                            .animation(Motion.move, value: dialog.advanced)
+                        Text(dialog.advancedLabel)
+                    }
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.words)
+                .padding(.leading, -Island.Row.inset)
                 .accessibilityValue(dialog.advanced ? "shown" : "hidden")
             }
             if let error = dialog.error {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
-                    .font(.callout)
+                Text(error)
+                    .islandText(.small)
+                    .foregroundStyle(theme.color(\.error))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Error: \(error)")
             }
-            HStack {
-                if dialog.saving {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel("Checking the bookmark")
-                }
-                Spacer()
-                Button("Cancel", role: .cancel) { store.dialog(id, .cancel) }
-                    .keyboardShortcut(.cancelAction)
-                Button("Save") { send(.save(dialog: id, open: false)) }
-                    .disabled(dialog.saving)
-                Button("Save & Open") { send(.save(dialog: id, open: true)) }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(dialog.saving)
+        } foot: {
+            if dialog.saving {
+                ProgressView().controlSize(.small).accessibilityLabel("Checking the bookmark")
             }
-            .padding(.top, 4)
+            Spacer(minLength: 0)
+            Button("Cancel", action: cancel).buttonStyle(.words)
+            Button("Save") { send(.save(dialog: id, open: false)) }.buttonStyle(.words).disabled(dialog.saving)
+            Button("Save and Open") { send(.save(dialog: id, open: true)) }.buttonStyle(.filled).disabled(dialog.saving)
         }
+        .islandText(.row)
+        .foregroundStyle(theme.color(\.text))
         .onAppear { focus = dialog.autofocus ?? "name" }
+        .onCardKey { key in
+            switch key {
+            case .enter: if !dialog.saving { send(.save(dialog: id, open: true)) }
+            case .escape: cancel()
+            default: return key == .beside
+            }
+            return true
+        }
     }
 
+    private func cancel() { store.dialog(id, .cancel) }
+
     private var typePicker: some View {
-        Picker("Type:", selection: Binding(
+        Picker("Type", selection: Binding(
             get: { dialog.plugin },
             set: { send(.plugin(dialog: id, plugin: $0)) }
         )) {
@@ -109,30 +118,40 @@ struct BookmarkEditDialog: View {
 
     // ----- one field ----------------------------------------------------------
 
-    @ViewBuilder
-    private func row(_ field: BookmarkField) -> some View {
-        let key = field.key
-        LabeledContent {
-            VStack(alignment: .leading, spacing: 3) {
-                control(field)
-                if !field.help.isEmpty {
-                    Text(field.help)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        } label: {
-            Text("\(field.label):")
+    private func line<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label)
+                .islandText(.small)
+                .foregroundStyle(theme.color(\.dim))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 120, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) { control() }
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .id("\(dialog.plugin)/\(key)")
+    }
+
+    private func prompt(_ text: String) -> Text? {
+        text.isEmpty ? nil : Text(text).foregroundStyle(theme.color(\.faint))
+    }
+
+    private func row(_ field: BookmarkField) -> some View {
+        line(field.label) {
+            control(field)
+            if !field.help.isEmpty {
+                Text(field.help)
+                    .islandText(.small)
+                    .foregroundStyle(theme.color(\.dim))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .id("\(dialog.plugin)/\(field.key)")
     }
 
     @ViewBuilder
     private func control(_ field: BookmarkField) -> some View {
         let key = field.key
         let value = text("\(dialog.plugin)/\(key)", field.value) { send(.field(dialog: id, key: key, value: $0)) }
-        let prompt = field.placeholder.isEmpty ? nil : Text(field.placeholder)
+        let prompt = prompt(field.placeholder)
         switch field.kind {
         case .toggle:
             Toggle(field.label, isOn: Binding(
@@ -154,7 +173,7 @@ struct BookmarkEditDialog: View {
             .labelsHidden()
             .fixedSize()
         case .secret:
-            HStack(spacing: 4) {
+            HStack(spacing: 2) {
                 Group {
                     if revealed.contains(key) {
                         TextField(field.label, text: value, prompt: prompt)
@@ -162,35 +181,32 @@ struct BookmarkEditDialog: View {
                         SecureField(field.label, text: value, prompt: prompt)
                     }
                 }
-                .labelsHidden()
                 .focused($focus, equals: key)
-                Button {
+                .islandField()
+                IconButton(revealed.contains(key) ? "Hide \(field.label)" : "Show \(field.label)",
+                           revealed.contains(key) ? "eye.slash" : "eye") {
                     if revealed.contains(key) { revealed.remove(key) } else { revealed.insert(key) }
-                } label: {
-                    Image(systemName: revealed.contains(key) ? "eye.slash" : "eye")
                 }
-                .buttonStyle(.borderless)
-                .help(revealed.contains(key) ? "Hide" : "Show")
-                .accessibilityLabel(revealed.contains(key) ? "Hide \(field.label)" : "Show \(field.label)")
             }
         case .localPath:
-            HStack(spacing: 6) {
+            HStack(spacing: 2) {
                 TextField(field.label, text: value, prompt: prompt)
-                    .labelsHidden()
                     .focused($focus, equals: key)
-                Button("Choose…") { choose(field) }
+                    .islandField()
+                Button("Choose") { choose(field) }
+                    .buttonStyle(.words)
                     .accessibilityLabel("Choose \(field.label)")
             }
         case .number:
             TextField(field.label, text: value, prompt: prompt)
-                .labelsHidden()
                 .monospacedDigit()
-                .frame(maxWidth: 120)
                 .focused($focus, equals: key)
+                .islandField()
+                .frame(maxWidth: 120)
         case .text:
             TextField(field.label, text: value, prompt: prompt)
-                .labelsHidden()
                 .focused($focus, equals: key)
+                .islandField()
         }
     }
 
@@ -232,55 +248,63 @@ struct BookmarkEditDialog: View {
     }
 }
 
-/// The bookmark manager (`DialogKindSnapshot.bookmarks`), as the GPUI
-/// shell's `render_manage`: every bookmark with its summary and whether it
-/// is connected, and Connect / Open, Edit, Delete and the arrows that order
-/// them; New Bookmark… and Close below.
+/// The bookmark manager (`DialogKindSnapshot.bookmarks`): every bookmark
+/// with its summary and whether it is connected; what can be done with one
+/// is under the pointer and in its context menu.
 struct BookmarksManagerDialog: View {
     let id: UInt64
     let dialog: BookmarksManagerSnapshot
     @Environment(AppStore.self) private var store
+    @Environment(\.island) private var theme
+    @State private var picked: String?
 
     var body: some View {
-        DialogFrame(title: dialog.title, width: 620) {
-            Group {
-                if dialog.rows.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "bookmark")
-                            .font(.largeTitle)
-                            .foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
-                        Text(dialog.emptyText)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
+        FormCard(title: dialog.title, width: 560, height: 480, cancel: cancel) {
+            if dialog.rows.isEmpty {
+                EmptyNote(dialog.emptyText).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(dialog.rows) { row in
+                                BookmarkManagerRow(manager: id, row: row, picked: row.id == current) { picked = row.id }
+                            }
+                        }
+                        .animation(Motion.move, value: dialog.rows.map(\.id))
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    List(dialog.rows) { row in
-                        BookmarkManagerRow(manager: id, row: row)
-                    }
-                    .listStyle(.bordered)
-                    .alternatingRowBackgrounds()
+                    .onChange(of: picked) { if let picked { scroll.scrollTo(picked) } }
                 }
+                .padding(.horizontal, Island.Row.inset - 20)
+                .padding(.vertical, Island.Row.inset - 20)
             }
-            .frame(height: 320)
-            HStack {
-                Button {
-                    send(.new(manager: id))
-                } label: {
-                    Label("New Bookmark…", systemImage: "plus")
-                }
-                Spacer()
-                Button("Close") { store.dialog(id, .submit) }
-                    .keyboardShortcut(.defaultAction)
-                Button("") { store.dialog(id, .cancel) }
-                    .keyboardShortcut(.cancelAction)
-                    .hidden()
-                    .frame(width: 0)
-                    .accessibilityHidden(true)
+        } foot: {
+            Button("New bookmark") { send(.new(manager: id)) }
+                .buttonStyle(.words)
+                .padding(.leading, -Island.Row.inset)
+            Spacer(minLength: 0)
+            if let row = dialog.rows.first(where: { $0.id == current }) {
+                Button(row.openLabel) { send(.open(manager: id, id: row.id)) }.buttonStyle(.filled)
             }
         }
+        .onCardKey { key in
+            let rows = dialog.rows
+            let at = rows.firstIndex { $0.id == current }
+            switch key {
+            case .up: if let at, at > 0 { picked = rows[at - 1].id }
+            case .down: if let at, at + 1 < rows.count { picked = rows[at + 1].id }
+            case .enter: if let current { send(.open(manager: id, id: current)) }
+            case .escape, .beside: cancel()
+            }
+            return true
+        }
     }
+
+    /// The first is chosen until another is.
+    private var current: String? {
+        dialog.rows.contains { $0.id == picked } ? picked : dialog.rows.first?.id
+    }
+
+    private func cancel() { store.dialog(id, .cancel) }
 
     private func send(_ input: BookmarksInput) {
         store.send(.bookmarks(input: input))
@@ -290,53 +314,46 @@ struct BookmarksManagerDialog: View {
 private struct BookmarkManagerRow: View {
     let manager: UInt64
     let row: BookmarkRow
+    let picked: Bool
+    let pick: () -> Void
+    @State private var over = false
     @Environment(AppStore.self) private var store
+    @Environment(\.island) private var theme
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: row.icon == .local ? "folder.fill" : "server.rack")
-                .foregroundStyle(row.connected ? Color.green : Color.secondary)
-                .frame(width: 18)
+        HStack(spacing: 0) {
+            Image(systemName: row.icon == .local ? "folder" : "server.rack")
+                .font(.system(size: Island.Icon.card))
+                .foregroundStyle(theme.color(row.connected ? \.accent : \.dim))
+                .frame(width: 32)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(row.name)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if !row.summary.isEmpty {
-                    Text(row.summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
+                Text(row.name).islandText(.rowStrong).foregroundStyle(theme.color(\.text))
+                Text(row.connected ? "connected" + (row.summary.isEmpty ? "" : "  \(row.summary)") : row.summary)
+                    .islandText(.small)
+                    .foregroundStyle(theme.color(\.dim))
+                    .truncationMode(.middle)
             }
+            .lineLimit(1)
+            .padding(.leading, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
-            .accessibilityValue(row.connected ? "connected" : "")
             HStack(spacing: 2) {
-                icon("arrow.up", "Move \(row.name) up", help: "Move up") {
-                    send(.move(id: row.id, delta: -1))
-                }
-                .disabled(!row.canMoveUp)
-                icon("arrow.down", "Move \(row.name) down", help: "Move down") {
-                    send(.move(id: row.id, delta: 1))
-                }
-                .disabled(!row.canMoveDown)
-                icon("pencil", "Edit \(row.name)", help: "Edit") {
-                    send(.edit(manager: manager, id: row.id))
-                }
-                icon("trash", "Delete \(row.name)", help: "Delete") {
-                    send(.delete(id: row.id))
-                }
+                IconButton("Move \(row.name) up", "arrow.up") { send(.move(id: row.id, delta: -1)) }.disabled(!row.canMoveUp)
+                IconButton("Move \(row.name) down", "arrow.down") { send(.move(id: row.id, delta: 1)) }.disabled(!row.canMoveDown)
+                IconButton("Edit \(row.name)", "pencil") { send(.edit(manager: manager, id: row.id)) }
+                IconButton("Delete \(row.name)", "trash") { send(.delete(id: row.id)) }
             }
-            Button(row.openLabel) { send(.open(manager: manager, id: row.id)) }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .accessibilityLabel("\(row.openLabel) \(row.name)")
+            .opacity(over || picked ? 1 : 0)
+            .animation(Motion.shade, value: over || picked)
         }
-        .padding(.vertical, 3)
-        .contentShape(Rectangle())
+        .padding(.leading, Island.Row.inset)
+        .padding(.trailing, Island.Row.count)
+        .frame(height: Island.Row.tall)
+        .islandRow(picked: picked)
+        .onHover { over = $0 }
         .onTapGesture(count: 2) { send(.open(manager: manager, id: row.id)) }
+        .simultaneousGesture(TapGesture().onEnded(pick))
         .contextMenu {
             Button(row.openLabel) { send(.open(manager: manager, id: row.id)) }
             Button("Edit…") { send(.edit(manager: manager, id: row.id)) }
@@ -346,16 +363,7 @@ private struct BookmarkManagerRow: View {
             Divider()
             Button("Delete…", role: .destructive) { send(.delete(id: row.id)) }
         }
-    }
-
-    private func icon(_ symbol: String, _ label: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .frame(width: 20, height: 20)
-        }
-        .buttonStyle(.borderless)
-        .help(help)
-        .accessibilityLabel(label)
+        .accessibilityAddTraits(picked ? .isSelected : [])
     }
 
     private func send(_ input: BookmarksInput) {

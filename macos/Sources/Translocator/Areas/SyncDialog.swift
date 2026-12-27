@@ -1,3 +1,4 @@
+import Islands
 import SwiftUI
 
 /// The synchronize-directories dialog (`DialogKindSnapshot.sync`), after
@@ -15,53 +16,67 @@ struct SyncDialog: View {
     @Environment(AppStore.self) private var store
     @State private var pages = PagedRows<SyncRow>()
 
+    @Environment(\.island) private var theme
+
     var body: some View {
-        DialogFrame(title: dialog.title, width: 1000) {
-            ends
+        FormCard(title: dialog.title, width: 960, height: 640, cancel: cancel) {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                end("Left", dialog.leftDisplay)
+                end("Right", dialog.rightDisplay)
+            }
             options
-            content
-                .frame(height: 380)
-            footer
+            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } foot: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(dialog.summary).foregroundStyle(theme.color(\.text))
+                Text(dialog.note)
+            }
+            .lineLimit(1)
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            Button("Cancel", action: cancel).buttonStyle(.words)
+            Button("Synchronize") { send(.synchronize) }.buttonStyle(.filled).disabled(!dialog.canSynchronize)
+        }
+        .islandText(.row)
+        .foregroundStyle(theme.color(\.text))
+        .onCardKey { key in
+            switch key {
+            case .enter: if dialog.canSynchronize { send(.synchronize) }
+            case .escape: cancel()
+            default: return key == .beside
+            }
+            return true
         }
     }
 
-    private var ends: some View {
-        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
-            GridRow {
-                Text("Left").foregroundStyle(.secondary)
-                Text(dialog.leftDisplay).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-            }
-            GridRow {
-                Text("Right").foregroundStyle(.secondary)
-                Text(dialog.rightDisplay).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-            }
+    private func cancel() { store.dialog(id, .cancel) }
+
+    private func end(_ name: String, _ path: String) -> some View {
+        GridRow {
+            Text(name).islandText(.small).foregroundStyle(theme.color(\.dim))
+            Text(path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
         }
     }
 
     private var options: some View {
         HStack(spacing: 14) {
+            Pills(items: dialog.directions.map { .init(value: $0.direction, title: $0.label) }, chosen: dialog.direction) {
+                send(.direction(direction: $0))
+            }
+            .padding(.leading, -9)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Direction")
             Toggle("Subfolders", isOn: Binding(get: { dialog.recursive }, set: { send(.recursive(on: $0)) }))
                 .toggleStyle(.checkbox)
-            Picker("Direction", selection: Binding(
-                get: { dialog.direction },
-                set: { send(.direction(direction: $0)) }
-            )) {
-                ForEach(dialog.directions, id: \.direction) { option in
-                    Text(option.label).tag(option.direction)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
+                .fixedSize()
             Toggle("Show identical", isOn: Binding(get: { dialog.showSame }, set: { send(.showSame(on: $0)) }))
                 .toggleStyle(.checkbox)
-            Spacer()
-            Button {
-                send(.compareAgain)
-            } label: {
-                Label("Compare Again", systemImage: "arrow.clockwise")
-            }
-            .disabled(!dialog.canCompare)
+                .fixedSize()
+            Spacer(minLength: 0)
+            Button("Compare again") { send(.compareAgain) }
+                .buttonStyle(.words)
+                .focusable(false)
+                .disabled(!dialog.canCompare)
         }
     }
 
@@ -71,72 +86,33 @@ struct SyncDialog: View {
         case .comparing(let text):
             VStack(spacing: 10) {
                 ProgressView().controlSize(.small)
-                Text(text).foregroundStyle(.secondary)
+                Text(text).foregroundStyle(theme.color(\.dim))
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement(children: .combine)
-        case .error(let text):
-            ScrollView {
-                Text(text)
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-            }
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
-        case .empty(let text):
-            Text(text)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .error(let text): FormError(text: text)
+        case .empty(let text): EmptyNote(text)
         case .list:
+            let version = dialog.rowsVersion
             VStack(spacing: 0) {
-                header
-                list
+                HStack(spacing: 8) {
+                    Text("Name")
+                        .padding(.leading, SyncRowView.action + 8 + Island.Row.iconBox + 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("State").frame(width: SyncRowView.state, alignment: .leading)
+                    Text("Left").frame(width: SyncRowView.side, alignment: .leading)
+                    Text("Right").frame(width: SyncRowView.side, alignment: .leading)
+                }
+                .islandText(.caption)
+                .foregroundStyle(theme.color(\.dim))
+                .padding(.horizontal, Island.Page.cellX)
+                .frame(height: Island.Base.head)
+                .accessibilityHidden(true)
+                FormRows(count: Int(dialog.rowCount), label: "Items to synchronize") { ix in
+                    SyncRowView(row: pages.row(ix, version: version) { start, count in
+                        store.core.syncRows(dialog: id, start: start, count: count)
+                    }) { send(.cycle(index: $0)) }
+                }
             }
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            Text("").frame(width: SyncRowView.actionWidth + SyncRowView.iconWidth + 8)
-            Text("Name").frame(maxWidth: .infinity, alignment: .leading)
-            Text("State").frame(width: SyncRowView.stateWidth, alignment: .leading)
-            Text("Left").frame(width: SyncRowView.sideWidth, alignment: .leading)
-            Text("Right").frame(width: SyncRowView.sideWidth, alignment: .leading)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 14)
-        .padding(.bottom, 4)
-        .accessibilityHidden(true)
-    }
-
-    private var list: some View {
-        let version = dialog.rowsVersion
-        return List(0..<Int(dialog.rowCount), id: \.self) { ix in
-            let row = pages.row(ix, version: version) { start, count in
-                store.core.syncRows(dialog: id, start: start, count: count)
-            }
-            SyncRowView(row: row) { send(.cycle(index: $0)) }
-        }
-        .listStyle(.bordered(alternatesRowBackgrounds: true))
-        .environment(\.defaultMinListRowHeight, 24)
-        .accessibilityLabel("Items to synchronize")
-    }
-
-    private var footer: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(dialog.summary)
-                Text(dialog.note).font(.caption).foregroundStyle(.secondary)
-            }
-            .accessibilityElement(children: .combine)
-            Spacer()
-            Button("Cancel", role: .cancel) { store.dialog(id, .cancel) }
-                .keyboardShortcut(.cancelAction)
-            Button("Synchronize") { send(.synchronize) }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!dialog.canSynchronize)
         }
     }
 
@@ -146,13 +122,13 @@ struct SyncDialog: View {
 }
 
 private struct SyncRowView: View {
-    static let actionWidth: CGFloat = 22
-    static let iconWidth: CGFloat = 16
-    static let stateWidth: CGFloat = 76
-    static let sideWidth: CGFloat = 190
+    static let action = Island.Button.width
+    static let state: CGFloat = 80
+    static let side: CGFloat = 180
 
     let row: SyncRow?
     let cycle: (UInt32) -> Void
+    @Environment(\.island) private var theme
 
     var body: some View {
         if let row {
@@ -161,41 +137,43 @@ private struct SyncRowView: View {
                     cycle(row.planIndex)
                 } label: {
                     Image(systemName: row.icon.symbol)
-                        .foregroundStyle(row.tint.style)
-                        .frame(width: Self.actionWidth)
+                        .font(.system(size: Island.Icon.row))
+                        .foregroundStyle(row.tint.color(theme))
+                        .frame(width: Self.action, height: Island.Button.height)
+                        .contentShape(.rect)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
                 .focusable(false)
                 .help(row.tooltip)
                 .accessibilityLabel(row.tooltip)
-                Image(systemName: row.isDir ? "folder.fill" : "doc")
-                    .foregroundStyle(row.isDir ? AnyShapeStyle(.blue) : AnyShapeStyle(.secondary))
-                    .frame(width: Self.iconWidth)
+                Image(systemName: row.isDir ? "folder" : "doc")
+                    .font(.system(size: Island.Icon.row))
+                    .foregroundStyle(theme.color { row.isDir ? $0[.indigo] : $0.dim })
+                    .frame(width: Island.Row.iconBox)
                     .accessibilityHidden(true)
                 Text(row.rel)
+                    .islandText(.rowStrong)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel(row.isDir ? "\(row.rel), folder" : row.rel)
-                Text(row.state)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: Self.stateWidth, alignment: .leading)
+                Text(row.state).foregroundStyle(theme.color(\.dim)).frame(width: Self.state, alignment: .leading)
                 side(row.left, newer: row.newer == .left, label: "Left")
                 side(row.right, newer: row.newer == .right, label: "Right")
             }
+            .islandText(.small)
             .lineLimit(1)
-            .font(.callout)
         } else {
-            Color.clear.frame(height: 16)
+            Color.clear
         }
     }
 
+    /// The newer of the two is in the text's colour.
     private func side(_ text: String?, newer: Bool, label: String) -> some View {
         Text(text ?? "")
-            .font(.caption)
-            .foregroundStyle(newer ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+            .monospacedDigit()
+            .foregroundStyle(theme.color(newer ? \.text : \.dim))
             .truncationMode(.tail)
-            .frame(width: Self.sideWidth, alignment: .leading)
+            .frame(width: Self.side, alignment: .leading)
             .help(text ?? "")
             .accessibilityLabel(text.map { "\(label): \($0)\(newer ? ", newer" : "")" } ?? "\(label): none")
     }
@@ -207,18 +185,19 @@ extension SyncActionIcon {
         case .arrowRight: "arrow.right"
         case .arrowLeft: "arrow.left"
         case .equal: "equal"
-        case .triangleAlert: "exclamationmark.triangle.fill"
+        case .triangleAlert: "exclamationmark.triangle"
         case .minus: "minus"
         }
     }
 }
 
 extension SyncTint {
-    var style: AnyShapeStyle {
+    @MainActor
+    func color(_ theme: Island.Theme) -> Color {
         switch self {
-        case .accent: AnyShapeStyle(.tint)
-        case .muted: AnyShapeStyle(.secondary)
-        case .warning: AnyShapeStyle(.orange)
+        case .accent: theme.color(\.accent)
+        case .muted: theme.color(\.dim)
+        case .warning: theme.color(\.error)
         }
     }
 }

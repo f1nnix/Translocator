@@ -1,4 +1,5 @@
 import AppKit
+import Islands
 import SwiftUI
 
 /// A viewer / editor window (F3, F4), one per `Snapshot.editors`: the GPUI
@@ -17,6 +18,7 @@ struct EditorWindow: View {
     @Environment(\.dismiss) private var dismiss
     @State private var handle = CodeHandle()
     @State private var window = WindowGuard()
+    @State private var chrome = WindowState()
     @State private var lines = 0
     /// `Changed` went to the core since it last said the file was clean.
     @State private var sentChanged = false
@@ -28,32 +30,39 @@ struct EditorWindow: View {
 
     var body: some View {
         let editor = editor
-        let palette = SyntaxPalette(Theme.shared.colors)
+        let theme = Theme.shared.island
         VStack(spacing: 0) {
             if let editor {
                 header(editor)
-                Divider()
                 if let notice = editor.notice { noticeBar(notice) }
                 CodeView(
                     revision: editor.contentVersion,
                     text: { store.core.editorContent(id: id) },
                     language: editor.language,
                     editable: !editor.readonly,
-                    palette: palette,
+                    palette: SyntaxPalette(Theme.shared.colors),
                     handle: handle,
                     onEdit: edited,
                     onLines: { lines = $0 },
                     takesFocus: true
                 )
-                Divider()
                 footer(editor)
             } else {
                 Color.clear
             }
         }
-        .frame(minWidth: 420, minHeight: 280)
-        .background(Color(nsColor: palette.background))
-        .overlay(alignment: .top) { bannerView }
+        .animation(Motion.move, value: editor?.notice)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .islandHost()
+        .padding(Island.Window.gap)
+        .background(theme.color(\.background))
+        .overlay(alignment: .bottom) { bannerView }
+        .background(WindowChrome(state: chrome))
+        .ignoresSafeArea()
+        .frame(minWidth: Island.Window.minWidth, minHeight: Island.Window.minHeight)
+        .environment(\.island, theme)
+        .tint(theme.color(\.accent))
+        .followsMotionSetting()
         .navigationTitle(editor?.title ?? "Editor")
         .background(WindowBridge(windowGuard: window, onClose: requestClose, onKey: key))
         .onAppear {
@@ -88,91 +97,36 @@ struct EditorWindow: View {
     // ----- parts -------------------------------------------------------------
 
     private func header(_ editor: EditorSnapshot) -> some View {
-        HStack(spacing: 8) {
-            Text(editor.fullPath)
-                .font(.system(size: 12, design: .monospaced))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
+        let room = chrome.room(at: Island.Window.gap)
+        return Bar(room: room > 0 ? room + Island.Button.edge : Island.Row.text) {
+            EditorName(editor: editor)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .help(editor.fullPath)
-            if editor.elevated { tag("sudo", .red) }
-            if editor.readonly { tag("read-only", .secondary) }
-            if editor.dirty { tag("modified", .orange) }
             if !editor.readonly {
-                saveButton(editor)
+                Button(editor.saveLabel, action: save)
+                    .buttonStyle(.words)
+                    .disabled(!editor.canSave)
+                    .fixedSize()
+                    .help(store.keys.label("save-file").map { "Save (\($0))" } ?? "Save")
             }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 34)
-    }
-
-    /// Save, as the GPUI shell has it: disabled unless the core says there
-    /// is something to save (`can_save`), and only then the prominent
-    /// button. A disabled `.borderedProminent` button keeps its accent fill
-    /// in a key window, so it would still look like the thing to press.
-    @ViewBuilder
-    private func saveButton(_ editor: EditorSnapshot) -> some View {
-        let button = Button(editor.saveLabel, action: save)
-            .controlSize(.small)
-            .disabled(!editor.canSave)
-            .help(store.keys.label("save-file").map { "Save (\($0))" } ?? "Save")
-        if editor.canSave {
-            button.buttonStyle(.borderedProminent)
-        } else {
-            button.buttonStyle(.bordered)
-        }
-    }
-
-    private func tag(_ label: String, _ color: Color) -> some View {
-        Text(label)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(color)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 1)
-            .background(color.opacity(0.14), in: .capsule)
-            .accessibilityLabel(label)
+        .animation(Motion.move, value: room)
     }
 
     private func noticeBar(_ notice: String) -> some View {
-        Label(notice, systemImage: "exclamationmark.triangle.fill")
-            .font(.callout)
-            .symbolRenderingMode(.multicolor)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.yellow.opacity(0.14))
-            .overlay(alignment: .bottom) { Divider() }
+        NoticeBanner(text: notice).transition(.opacity)
     }
 
     private func footer(_ editor: EditorSnapshot) -> some View {
-        HStack(spacing: 12) {
-            Text(lines == 1 ? "1 line" : "\(lines) lines")
-            Text(editor.language)
-            Spacer()
-            Text(editor.hint)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        .padding(.horizontal, 10)
-        .frame(height: 22)
+        EditorFoot(lines: lines, language: editor.language, hint: editor.hint)
     }
 
-    @ViewBuilder
     private var bannerView: some View {
-        if let banner {
-            Label(banner.message, systemImage: banner.kind.symbol)
-                .font(.callout)
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .glassEffect(.regular, in: .capsule)
-                .padding(.top, 44)
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .onTapGesture { self.banner = nil }
-                .accessibilityAddTraits(.updatesFrequently)
+        ZStack {
+            if let banner { ToastText(kind: banner.kind, message: banner.message).id(banner.seq) }
         }
+        .padding(.bottom, Island.Toast.bottom)
+        .padding(.horizontal, 20)
+        .allowsHitTesting(false)
     }
 
     // ----- what the user does ------------------------------------------------
@@ -236,15 +190,84 @@ struct EditorWindow: View {
     }
 
     private func show(_ note: EditorNotification) {
-        withAnimation(.snappy) { banner = note }
+        withAnimation(Motion.appear) { banner = note }
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                              userInfo: [.announcement: note.message])
         bannerTask?.cancel()
         let seconds: Double = note.kind == .error ? 6 : 2.5
         bannerTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(seconds))
-            if !Task.isCancelled { withAnimation(.snappy) { banner = nil } }
+            if !Task.isCancelled { withAnimation(Motion.leave) { banner = nil } }
         }
+    }
+}
+
+// MARK: - the parts
+
+/// The file's name, and quietly where it is and what is special about it.
+private struct EditorName: View {
+    let editor: EditorSnapshot
+    @Environment(\.island) private var theme
+
+    var body: some View {
+        let path = editor.fullPath as NSString
+        HStack(spacing: 8) {
+            Text(path.lastPathComponent)
+                .islandText(.rowStrong)
+                .foregroundStyle(theme.color(editor.elevated ? \.error : \.text))
+                .layoutPriority(1)
+                .accessibilityAddTraits(.isHeader)
+            Text(notes(path.deletingLastPathComponent))
+                .islandText(.small)
+                .foregroundStyle(theme.color(\.dim))
+                .truncationMode(.middle)
+        }
+        .lineLimit(1)
+        .help(editor.fullPath)
+        .allowsHitTesting(false)
+        .animation(Motion.fade, value: editor.dirty)
+    }
+
+    private func notes(_ folder: String) -> String {
+        ([folder] + [(editor.elevated, "as root"), (editor.readonly, "read-only"), (editor.dirty, "modified")]
+            .compactMap { $0.0 ? $0.1 : nil }).joined(separator: "  ")
+    }
+}
+
+/// One sentence over the text, moving it down.
+private struct NoticeBanner: View {
+    let text: String
+    @Environment(\.island) private var theme
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle").font(.system(size: Island.Icon.bar)).foregroundStyle(theme.color(\.dim))
+            Text(text).islandText(.small).foregroundStyle(theme.color(\.text))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Island.Row.text)
+        .padding(.vertical, Island.Base.cell)
+        .background(theme.color(\.fill))
+    }
+}
+
+private struct EditorFoot: View {
+    let lines: Int
+    let language, hint: String
+    @Environment(\.island) private var theme
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(lines == 1 ? "1 line" : "\(lines) lines")
+            Text(language)
+            Spacer(minLength: 8)
+            Text(hint)
+        }
+        .font(Island.Text.caption.font.monospacedDigit())
+        .foregroundStyle(theme.color(\.dim))
+        .lineLimit(1)
+        .padding(.horizontal, Island.Row.text)
+        .frame(height: Island.Base.head)
     }
 }
 

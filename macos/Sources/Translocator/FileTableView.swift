@@ -14,7 +14,7 @@ final class FileTableView: NSTableView, PaneFocusable {
 
     // ----- focus ----------------------------------------------------------------
 
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { !(store?.isCovered ?? false) }
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
@@ -31,7 +31,7 @@ final class FileTableView: NSTableView, PaneFocusable {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // The active pane takes the keyboard when the window opens.
-        guard window != nil, let store, let side, store.snapshot.active == side,
+        guard window != nil, let store, let side, store.snapshot.active == side, !store.isCovered,
               store.focusedPane == nil || store.focusedPane == side else { return }
         DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.takeFocus() } }
     }
@@ -109,6 +109,29 @@ final class FileTableView: NSTableView, PaneFocusable {
 
     override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         PaneDrag.mask(context)
+    }
+
+    // ----- dropping in ------------------------------------------------------------
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let operation = super.draggingEntered(sender)
+        lightDrop(sender)
+        return operation
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        super.draggingExited(sender)
+        coordinator?.isDropTarget = false
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        super.draggingEnded(sender)
+        coordinator?.isDropTarget = false
+    }
+
+    private func lightDrop(_ info: any NSDraggingInfo) {
+        guard let side else { return }
+        coordinator?.isDropTarget = !PaneDrop.validate(info, side: side).isEmpty
     }
 
     // ----- the keyboard locations menu ------------------------------------------------

@@ -63,7 +63,7 @@ enum LocationMenu {
             menu.addItem(ActionMenuItem("No bookmarks yet", enabled: false) {})
         }
         for bookmark in snapshot.bookmarks {
-            let item = ActionMenuItem(bookmark.name, symbol: bookmark.local ? "folder.badge.person.crop" : "server.rack") {
+            let item = ActionMenuItem(bookmark.name, symbol: bookmark.symbol) {
                 store.pane(side, .openBookmark(id: bookmark.id))
             }
             item.state = bookmark.connected ? .on : .off
@@ -141,117 +141,46 @@ enum ContextMenu {
     }
 }
 
-/// The header's location button: pops the location menu under itself.
-struct LocationButton: NSViewRepresentable {
-    let side: Side
-    let label: String
-    let symbol: String
-    @Environment(AppStore.self) private var store
+/// Where a menu of the system's comes out: under the button it belongs to.
+@MainActor
+final class MenuAnchor {
+    fileprivate weak var view: NSView?
 
-    func makeNSView(context: Context) -> LocationNSButton {
-        let button = LocationNSButton()
-        button.bezelStyle = .accessoryBarAction
-        button.isBordered = true
-        button.imagePosition = .imageLeading
-        button.setButtonType(.momentaryPushIn)
-        button.controlSize = .small
-        button.refusesFirstResponder = true
-        return button
-    }
-
-    func updateNSView(_ button: LocationNSButton, context: Context) {
-        button.title = label + " ▾"
-        button.image = symbolImage(symbol, label: label)
-        button.side = side
-        button.store = store
-        button.setAccessibilityLabel("Location: \(label)")
-        button.setAccessibilityHelp("Opens the locations menu")
+    func pop(_ menu: NSMenu) {
+        guard let view else { return }
+        // After the click is done with, so that the button is drawn released.
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { _ = menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: view) }
+        }
     }
 }
 
-final class LocationNSButton: NSButton {
-    var side: Side = .left
-    weak var store: AppStore?
+struct MenuAnchorView: NSViewRepresentable {
+    let anchor: MenuAnchor
 
-    override func mouseDown(with event: NSEvent) {
-        show()
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        anchor.view = view
+        return view
     }
 
-    override func accessibilityPerformPress() -> Bool {
-        show()
-        return true
-    }
-
-    private func show() {
-        guard let store else { return }
-        store.pane(side, .locationsShown)
-        let menu = LocationMenu.build(store: store, side: side)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height + 4), in: self)
-    }
+    func updateNSView(_ view: NSView, context: Context) { anchor.view = view }
 }
 
-/// The folder as a native path bar; a click on a component goes there.
-struct PathBar: NSViewRepresentable {
+/// Where the pane can go: the icon of where it is, and the locations menu.
+struct LocationButton: View {
     let side: Side
-    let crumbs: [Crumb]
-    let elevated: Bool
+    let pane: PaneSnapshot
     @Environment(AppStore.self) private var store
+    @State private var anchor = MenuAnchor()
 
-    func makeCoordinator() -> Target { Target() }
-
-    func makeNSView(context: Context) -> NSPathControl {
-        let control = NSPathControl()
-        control.pathStyle = .standard
-        control.controlSize = .small
-        control.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        control.backgroundColor = .clear
-        control.focusRingType = .none
-        control.refusesFirstResponder = true
-        control.target = context.coordinator
-        control.action = #selector(Target.clicked(_:))
-        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return control
-    }
-
-    func updateNSView(_ control: NSPathControl, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.store = store
-        coordinator.side = side
-        guard coordinator.crumbs != crumbs || coordinator.elevated != elevated else { return }
-        coordinator.crumbs = crumbs
-        coordinator.elevated = elevated
-        var items: [NSPathControlItem] = []
-        let root = NSPathControlItem()
-        root.title = "/"
-        items.append(root)
-        for (ix, crumb) in crumbs.enumerated() {
-            let item = NSPathControlItem()
-            if ix == crumbs.count - 1 {
-                item.attributedTitle = NSAttributedString(string: crumb.name, attributes: [
-                    .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold),
-                    .foregroundColor: elevated ? NSColor.systemRed : NSColor.labelColor,
-                ])
-            } else {
-                item.title = crumb.name
-            }
-            items.append(item)
+    var body: some View {
+        IconButton("Go to another place", pane.kind.symbol, key: store.keys.label("locations")) {
+            store.pane(side, .locationsShown)
+            anchor.pop(LocationMenu.build(store: store, side: side))
         }
-        control.pathItems = items
-        control.setAccessibilityLabel("Path")
-    }
-
-    @MainActor
-    final class Target: NSObject {
-        weak var store: AppStore?
-        var side: Side = .left
-        var crumbs: [Crumb] = []
-        var elevated = false
-
-        @objc func clicked(_ sender: NSPathControl) {
-            guard let store, let clicked = sender.clickedPathItem,
-                  let ix = sender.pathItems.firstIndex(of: clicked) else { return }
-            let path = ix == 0 ? Data("/".utf8) : crumbs[ix - 1].path
-            store.pane(side, .navigate(path: path))
-        }
+        .background(MenuAnchorView(anchor: anchor))
+        .accessibilityLabel("Location: \(pane.locationLabel)")
+        .accessibilityHint("Opens the locations menu")
     }
 }
