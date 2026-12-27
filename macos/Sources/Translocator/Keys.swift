@@ -198,6 +198,8 @@ enum ShellKeys {
     }
 
     static let palette = Key(canonical: "cmd-p", pretty: "⌘P", shortcut: KeyboardShortcut("p", modifiers: .command))
+    static let zen = Key(canonical: "shift-cmd-\\", pretty: "⇧⌘\\", shortcut: KeyboardShortcut("\\", modifiers: [.command, .shift]))
+    static let zenSymbol = "rectangle.center.inset.filled"
     static let sidebar = Key(canonical: "cmd-\\", pretty: "⌘\\", shortcut: KeyboardShortcut("\\", modifiers: .command))
 }
 

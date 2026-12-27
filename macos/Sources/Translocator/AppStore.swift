@@ -1,4 +1,5 @@
 import AppKit
+import Islands
 import Observation
 import SwiftUI
 
@@ -55,6 +56,7 @@ final class AppStore {
     /// Where the core wants the keyboard once the window is free again.
     @ObservationIgnored private var laterFocus: FocusTarget?
     @ObservationIgnored private var openEditors: Set<UInt64> = []
+    @ObservationIgnored private var beforeZen = (jobs: false, console: false)
 
     private struct Seen {
         var focus: UInt64 = 0
@@ -150,11 +152,18 @@ final class AppStore {
                 giveFocus(request.target)
             }
         }
+        // A folder opened in the other pane brings it in, and in zen mode the
+        // one with the keyboard would be out of sight.
+        if window.zen, old.active != next.active, focusedPane == old.active, !isCovered {
+            giveFocus(.pane(side: next.active))
+        }
         if let request = next.locationsRequest, request.serial != seen.locations[request.side] {
             seen.locations[request.side] = request.serial
             // After the layout pass, so the menu is built from this snapshot.
+            // In zen mode the other pane has to come first.
             let side = request.side
-            DispatchQueue.main.async {
+            let wait = window.zen && old.active != side ? Island.Motion.move + Island.Motion.fade : 0
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
                 MainActor.assumeIsolated { self.tables[side]?.table?.popUpLocations() }
             }
         }
@@ -172,7 +181,9 @@ final class AppStore {
     private func giveFocus(_ target: FocusTarget) {
         switch target {
         case .pane(let side): tables[side]?.table?.takeFocus()
-        case .commandLine: commandLineFocus += 1
+        case .commandLine:
+            window.commandLine = true
+            commandLineFocus += 1
         }
     }
 
@@ -214,6 +225,26 @@ final class AppStore {
         }
     }
 
+    // ----- zen mode ---------------------------------------------------------
+
+    /// The jobs and the console are the core's: they are closed for zen
+    /// mode, and what was open before it is opened again.
+    func toggleZen() {
+        let entering = !window.zen
+        let (jobs, console) = (snapshot.jobsOpen, snapshot.consoleShown)
+        if entering {
+            beforeZen = (jobs, console)
+            if jobs { command(.toggleJobs) }
+            if console { command(.toggleConsole) }
+        } else {
+            if beforeZen.jobs, !jobs { command(.toggleJobs) }
+            if beforeZen.console, !console { command(.toggleConsole) }
+        }
+        withAnimation(Motion.move) { window.zen = entering }
+        // The keyboard may have been in what is gone.
+        if entering, focusedPane != snapshot.active, !isCovered { giveFocus(.pane(side: snapshot.active)) }
+    }
+
     // ----- the file lists ---------------------------------------------------
 
     /// The view of `side` that takes the keyboard. The latest one made
@@ -230,6 +261,7 @@ final class AppStore {
     func listFocusChanged(_ side: Side, focused: Bool) {
         if focused {
             focusedPane = side
+            if window.commandLine { window.commandLine = false }
             if snapshot.active != side { send(.focus(side: side)) }
         } else if focusedPane == side {
             // A view that goes says so after the one in its place has it.

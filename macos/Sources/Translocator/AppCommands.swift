@@ -74,6 +74,7 @@ struct AppCommands: Commands {
                 Divider()
                 shell("Palette…", ShellKeys.palette) { store.window.palette = true }
                 shell(store.window.sidebar ? "Hide Sidebar" : "Show Sidebar", ShellKeys.sidebar) { store.window.toggleSidebar() }
+                shell(store.window.zen ? "Leave Zen Mode" : "Zen Mode", ShellKeys.zen) { store.toggleZen() }
                 toggle("Jobs", .toggleJobs, on: store.snapshot.jobsOpen)
                 toggle("Console", .toggleConsole, on: store.snapshot.consoleShown)
                 Divider()

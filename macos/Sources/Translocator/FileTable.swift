@@ -38,6 +38,9 @@ struct FileTable: NSViewRepresentable {
     let pane: PaneSnapshot
     let general: GeneralSettings
     let facets: FolderFacets
+    /// The names, sizes and dates alone, in the middle of a wide pane.
+    let bare: Bool
+    static let bareWidth: CGFloat = 820
     /// Read here so that a change of theme updates the list.
     var colors = Theme.shared.colors
     @Environment(AppStore.self) private var store
@@ -48,12 +51,14 @@ struct FileTable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = context.coordinator.makeScroll(compact: false)
+        context.coordinator.apply(bare: bare)
         context.coordinator.apply(colors: colors, facets: facets)
         context.coordinator.apply(pane: pane, general: general)
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.apply(bare: bare)
         context.coordinator.apply(colors: colors, facets: facets)
         context.coordinator.apply(pane: pane, general: general)
     }
@@ -124,7 +129,6 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     private let shade = CursorShade()
     private var cache: [Int: Row] = [:]
     private static let page = 64
-    private var narrow = -1
     /// Set while the table's selection is made to follow the core's cursor,
     /// so that change is not taken for the user's.
     private var mirroring = false
@@ -133,6 +137,9 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     /// One column of names and no header: the pane's own column in the
     /// column view.
     private(set) var compact = false
+    /// Neither the header nor the columns that say little.
+    private var bare = false
+    private let header = FileTableHeader()
 
     init(side: Side, store: AppStore) {
         self.side = side
@@ -147,7 +154,7 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         self.table = table
         table.dataSource = self
         table.delegate = self
-        table.headerView = compact ? nil : FileTableHeader()
+        table.headerView = compact ? nil : header
         table.cornerView = nil
         table.style = .fullWidth
         table.selectionHighlightStyle = .none
@@ -179,6 +186,7 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.postsFrameChangedNotifications = true
         observeWidth(of: scroll)
         store.register(table, for: side)
@@ -193,13 +201,20 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 
     // ----- taking in a snapshot -----------------------------------------------
 
+    func apply(bare next: Bool) {
+        guard let table, next != bare else { return }
+        bare = next
+        table.headerView = next ? nil : header
+        updateColumns()
+    }
+
     /// The theme, and what the folders of this place are coloured in.
     func apply(colors next: Shades, facets nextFacets: FolderFacets) {
         guard let table, next != colors || nextFacets != facets else { return }
         let first = colors == nil
         colors = next
         facets = nextFacets
-        (table.headerView as? FileTableHeader)?.colors = next
+        header.colors = next
         shade.paint(next, focused: focused)
         paintDrop()
         if !first { table.reloadData() }
@@ -217,7 +232,7 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             }
             if general?.fontSize != nextGeneral.fontSize || general?.showIcons != nextGeneral.showIcons {
                 reload = true
-                (table.headerView as? FileTableHeader)?.icons = nextGeneral.showIcons
+                header.icons = nextGeneral.showIcons
                 fitColumns(fontSize: CGFloat(nextGeneral.fontSize))
             }
             general = nextGeneral
@@ -291,13 +306,20 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 
     /// Drops columns in narrow panes: Permissions, then Modified, then Ext.
     func updateColumns() {
-        guard let table, let width = table.enclosingScrollView?.frame.width else { return }
-        let n = width < 360 ? 3 : width < 470 ? 2 : width < 590 ? 1 : 0
-        if !compact, n != narrow {
-            narrow = n
-            table.tableColumn(withIdentifier: FileColumn.mode.identifier)?.isHidden = n >= 1
-            table.tableColumn(withIdentifier: FileColumn.date.identifier)?.isHidden = n >= 2
-            table.tableColumn(withIdentifier: FileColumn.ext.identifier)?.isHidden = n >= 3
+        guard let table, let scroll = table.enclosingScrollView else { return }
+        let width = scroll.frame.width
+        if !compact {
+            let n = width < 360 ? 3 : width < 470 ? 2 : width < 590 ? 1 : 0
+            for (column, hidden) in [(FileColumn.mode, bare || n >= 1), (.date, n >= 2), (.ext, bare || n >= 3)] {
+                guard let column = table.tableColumn(withIdentifier: column.identifier), column.isHidden != hidden else { continue }
+                column.isHidden = hidden
+            }
+            // The scroller stays at the pane's edge.
+            let side = bare ? max(((width - FileTable.bareWidth) / 2).rounded(), 0) : 0
+            if scroll.contentInsets.left != side {
+                scroll.contentInsets = NSEdgeInsets(top: 0, left: side, bottom: 0, right: side)
+                scroll.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: -side)
+            }
         }
         fitName()
     }
@@ -308,7 +330,8 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
               let name = table.tableColumn(withIdentifier: FileColumn.name.identifier) else { return }
         let shown = table.tableColumns.filter { !$0.isHidden }
         let others = shown.filter { $0 !== name }.reduce(0) { $0 + $1.width }
-        let room = scroll.contentSize.width - others - table.intercellSpacing.width * CGFloat(shown.count)
+        let insets = scroll.contentInsets.left + scroll.contentInsets.right
+        let room = scroll.contentSize.width - insets - others - table.intercellSpacing.width * CGFloat(shown.count)
         let width = max(room, name.minWidth)
         guard abs(name.width - width) > 0.5 else { return }
         name.width = width

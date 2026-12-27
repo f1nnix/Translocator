@@ -6,12 +6,12 @@ import SwiftUI
 struct CommandLineBar: View {
     @Environment(AppStore.self) private var store
     @Environment(\.island) private var theme
-    @State private var text = ""
     @FocusState private var focused: Bool
 
     private static let font = Font.system(size: Island.Text.small.size, design: .monospaced)
 
     var body: some View {
+        @Bindable var window = store.window
         HStack(spacing: 8) {
             Text(store.snapshot.prompt)
                 .font(Self.font)
@@ -21,13 +21,13 @@ struct CommandLineBar: View {
                 .frame(maxWidth: 420, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: false)
                 .accessibilityLabel("Prompt \(store.snapshot.prompt)")
-            TextField("Run a command in this folder", text: $text, prompt: prompt)
+            TextField("Run a command in this folder", text: $window.commandText, prompt: prompt)
                 .textFieldStyle(.plain)
                 .font(Self.font)
                 .foregroundStyle(theme.color(\.text))
                 .focused($focused)
                 .disabled(store.isCovered)
-                .onSubmit { store.send(.commandLine(input: .run(text: text))) }
+                .onSubmit { store.send(.commandLine(input: .run(text: window.commandText))) }
                 .onExitCommand {
                     // The command line's own keys: Escape goes back to the list.
                     if case .command(let command)? = store.keys.target(spelling: "escape", in: .commandLine) {
@@ -43,8 +43,11 @@ struct CommandLineBar: View {
         .padding(.leading, Island.Row.text)
         .padding(.trailing, Island.Button.edge)
         .frame(height: Island.Row.foot)
+        // Called for in zen mode, it comes with the keyboard in it.
+        .onAppear { if window.commandLine { focused = true } }
         .onChange(of: store.commandLineFocus) { focused = true }
-        .onChange(of: store.snapshot.cmdlineClears) { text = "" }
+        .onChange(of: focused) { if focused { window.commandLine = true } }
+        .onChange(of: store.snapshot.cmdlineClears) { window.commandText = "" }
     }
 
     private var prompt: Text {

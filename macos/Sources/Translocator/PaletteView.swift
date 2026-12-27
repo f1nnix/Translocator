@@ -105,6 +105,8 @@ struct PaletteItem: Identifiable {
         }
         out.append(PaletteItem(id: "sidebar", title: store.window.sidebar ? "Hide the sidebar" : "Show the sidebar",
                                key: store.freeKey(ShellKeys.sidebar), icon: "sidebar.left") { store.window.toggleSidebar() })
+        out.append(PaletteItem(id: "zen", title: store.window.zen ? "Leave zen mode" : "Zen mode",
+                               key: store.freeKey(ShellKeys.zen), icon: ShellKeys.zenSymbol) { store.toggleZen() })
         let dark = Theme.shared.isDark
         out.append(PaletteItem(id: "look", title: dark ? "Light look" : "Dark look", icon: dark ? "sun.max" : "moon") {
             store.send(.settings(edit: .appearanceMode(mode: dark ? .light : .dark)))

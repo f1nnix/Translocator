@@ -3,7 +3,8 @@ import Islands
 import SwiftUI
 
 /// One file pane: its bar, the tabs, the saved folders, the filter, the
-/// files and what the core says of them.
+/// files and what the core says of them. In zen mode the saved folders go,
+/// and the last is there only while something is marked.
 struct PaneView: View {
     let side: Side
     /// Kept free at the left of the bar.
@@ -13,6 +14,9 @@ struct PaneView: View {
     var body: some View {
         let pane = store.pane(side)
         let tabs = pane.tabTitles.count > 1
+        let zen = store.window.zen
+        let places = !pane.places.isEmpty && !zen
+        let foot = !zen || pane.markedCount > 0
         VStack(spacing: 0) {
             PaneBar(side: side, pane: pane, room: room)
             VStack(spacing: 0) {
@@ -20,22 +24,27 @@ struct PaneView: View {
                     TabStrip(side: side, pane: pane).transition(.opacity)
                     Line()
                 }
-                if !pane.places.isEmpty {
+                if places {
                     PlacesStrip(side: side, pane: pane).transition(.opacity)
                 }
                 if !pane.filter.isEmpty {
-                    FilterStrip(side: side, pane: pane).transition(.opacity)
+                    // Over the names, where they stand in the middle.
+                    FilterStrip(side: side, pane: pane)
+                        .frame(maxWidth: zen && pane.viewMode == .list ? FileTable.bareWidth : .infinity)
+                        .frame(maxWidth: .infinity)
+                        .transition(.opacity)
                     Line()
                 }
                 PaneContent(side: side, pane: pane)
                     .overlay { PaneNotes(side: side, pane: pane) }
             }
             .animation(Motion.move, value: tabs)
-            .animation(Motion.move, value: pane.places.isEmpty)
+            .animation(Motion.move, value: places)
             .animation(Motion.move, value: pane.filter.isEmpty)
             .clipped()
-            PaneFoot(pane: pane)
+            if foot { PaneFoot(pane: pane).transition(.opacity) }
         }
+        .animation(Motion.move, value: foot)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(side.name) pane, \(pane.display)")
     }
@@ -53,7 +62,7 @@ struct PaneContent: View {
         ZStack {
             switch pane.viewMode {
             case .list:
-                FileTable(side: side, pane: pane, general: general, facets: facets).transition(.opacity)
+                FileTable(side: side, pane: pane, general: general, facets: facets, bare: store.window.zen).transition(.opacity)
             case .columns:
                 ColumnBrowser(side: side, pane: pane, general: general, facets: facets).transition(.opacity)
             case .grid:
@@ -72,13 +81,15 @@ struct PaneBar: View {
     let pane: PaneSnapshot
     let room: CGFloat
     @Environment(AppStore.self) private var store
+    @State private var over = false
 
     var body: some View {
+        let zen = store.window.zen
         Bar(room: room) {
             SidebarButton(side: side)
-            LocationButton(side: side, pane: pane)
+            if !zen { LocationButton(side: side, pane: pane).transition(.opacity) }
             Crumbs(side: side, pane: pane, active: store.snapshot.active == side)
-                .padding(.leading, 4)
+                .padding(.leading, zen && room == 0 ? Island.Row.text - Island.Button.edge : 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if pane.loading {
                 ProgressView()
@@ -87,12 +98,20 @@ struct PaneBar: View {
                     .transition(.opacity)
                     .accessibilityLabel("Loading")
             }
-            if pane.caps.elevation {
-                SudoButton(side: side, elevated: pane.elevated)
+            if zen {
+                IconButton("Leave zen mode", ShellKeys.zenSymbol, key: store.freeKey(ShellKeys.zen)) { store.toggleZen() }
+                    .opacity(over ? 1 : 0)
+                    .animation(Motion.shade, value: over)
+                    .transition(.opacity)
+            } else {
+                if pane.caps.elevation {
+                    SudoButton(side: side, elevated: pane.elevated).transition(.opacity)
+                }
+                ViewButton(side: side, mode: pane.viewMode).transition(.opacity)
             }
-            ViewButton(side: side, mode: pane.viewMode)
             JobsButton(side: side)
         }
+        .onHover { over = $0 }
         .animation(Motion.fade, value: pane.loading)
     }
 }
@@ -104,7 +123,7 @@ struct SidebarButton: View {
     @Environment(\.sidebarFits) private var fits
 
     var body: some View {
-        if side == .left, fits {
+        if side == .left, fits, !store.window.zen {
             IconButton(store.window.sidebar ? "Hide the sidebar" : "Show the sidebar", "sidebar.left",
                        key: store.freeKey(ShellKeys.sidebar)) { store.window.toggleSidebar() }
         }
@@ -118,7 +137,7 @@ struct JobsButton: View {
     @Environment(\.island) private var theme
 
     var body: some View {
-        if side == .right {
+        if side == .right, !store.window.zen {
             let running = store.snapshot.running
             IconButton(store.snapshot.jobsOpen ? "Hide the jobs" : "Show the jobs", "tray",
                        key: store.keys.label("toggle-jobs"), isOn: store.snapshot.jobsOpen) { store.command(.toggleJobs) }
@@ -198,6 +217,9 @@ struct Crumbs: View {
             name(all[all.count - 1])
         }
         .frame(height: Island.Button.height)
+        // The names fade by their own time, and would go to a new place by
+        // it too, apart from the arrows.
+        .geometryGroup()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Path")
     }
