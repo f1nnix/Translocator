@@ -41,7 +41,9 @@ env:
 jobs:
   app:
     name: macOS 26 · app
-    runs-on: macos-26
+    # The Mac mini, in ~/actions-runners. A pull request may be a stranger's
+    # code, so it goes to GitHub.
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-26' || 'mac-mini' }}
     steps:
       - uses: actions/checkout@v4
 
