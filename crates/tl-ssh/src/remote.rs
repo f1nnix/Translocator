@@ -191,6 +191,29 @@ impl Remote {
         })
     }
 
+    /// The end of every sudo command line: who runs the script, and how.
+    /// What sudoers allows, and whether it asks for a password, can depend on
+    /// both, so sudo is tried in the same form it is used in.
+    fn as_sudo_user(&self, script: &[u8]) -> Vec<u8> {
+        let mut line = b"-u ".to_vec();
+        line.extend_from_slice(&quote(self.sudo_user.as_bytes()));
+        line.extend_from_slice(b" -- sh -c ");
+        line.extend_from_slice(&quote(script));
+        line
+    }
+
+    /// Tries sudo with `flags`, a harmless script and `stdin`; returns what
+    /// was printed, with `TL_SUDO_OK` in it if the script ran.
+    fn try_sudo(&self, flags: &str, stdin: Option<&[u8]>) -> VfsResult<String> {
+        let mut script = format!("sudo {flags} ").into_bytes();
+        // A refusal repeats the script, so the script doesn't have the word.
+        script.extend_from_slice(&self.as_sudo_user(b"printf 'TL_SUDO_%s' OK"));
+        script.extend_from_slice(b" 2>&1");
+        let opts = RunOpts { stdin, ..Default::default() };
+        let out = self.run(&script, opts, &CancelToken::new())?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
     /// Builds the command line for the login shell; returns it with the sudo
     /// password that must be written to stdin first, if any.
     fn command_line(&self, script: &[u8], elevated: bool) -> VfsResult<(Vec<u8>, Option<String>)> {
@@ -212,10 +235,7 @@ impl Remote {
                 }
                 Sudo::Unknown => unreachable!("ensure_sudo resolves the mode"),
             };
-            line.extend_from_slice(b"-u ");
-            line.extend_from_slice(&quote(self.sudo_user.as_bytes()));
-            line.extend_from_slice(b" -- sh -c ");
-            line.extend_from_slice(&quote(&inner));
+            line.extend_from_slice(&self.as_sudo_user(&inner));
             (line, password)
         } else {
             (inner, None)
@@ -385,8 +405,7 @@ impl Remote {
         if let mode @ (Sudo::NoPassword | Sudo::Password(_)) = self.sudo.lock().clone() {
             return Ok(mode);
         }
-        let probe = self.run(b"sudo -k -n true 2>&1 && echo TL_SUDO_OK", RunOpts::default(), &CancelToken::new())?;
-        let text = String::from_utf8_lossy(&probe.stdout).into_owned();
+        let text = self.try_sudo("-k -n", None)?;
         if text.contains("TL_SUDO_OK") {
             *self.sudo.lock() = Sudo::NoPassword;
             return Ok(Sudo::NoPassword);
@@ -403,15 +422,7 @@ impl Remote {
             let Some(password) = self.prompter.secret("sudo password", &message) else {
                 return Err(VfsError::Cancelled);
             };
-            let check = self.run(
-                b"sudo -S -k -p '' true 2>&1 && echo TL_SUDO_OK",
-                RunOpts {
-                    stdin: Some(format!("{password}\n").as_bytes()),
-                    ..Default::default()
-                },
-                &CancelToken::new(),
-            )?;
-            let out = String::from_utf8_lossy(&check.stdout).into_owned();
+            let out = self.try_sudo("-S -k -p ''", Some(format!("{password}\n").as_bytes()))?;
             if out.contains("TL_SUDO_OK") {
                 *self.sudo.lock() = Sudo::Password(password.clone());
                 return Ok(Sudo::Password(password));

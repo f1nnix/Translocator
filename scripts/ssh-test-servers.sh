@@ -8,7 +8,7 @@
 # alpine (127.0.0.1:2202): BusyBox ash, find, stat and tar.
 #
 # Both have a user "tester" with your uid and gid, key-only ssh login and a
-# password for sudo. $dir/tmp is mounted at the same absolute path inside the
+# password for sudo, which asks for none to run things as "app". $dir/tmp is mounted at the same absolute path inside the
 # containers and the tests create their temp folders there, so they can check
 # results on this machine's disk. ssh gets its own key and known_hosts in
 # $dir and ignores ~/.ssh/config, so nothing in ~/.ssh is written.
@@ -34,7 +34,7 @@ RUN apt-get update \
  && sed -i 's/^session\s\+required\s\+pam_loginuid.so/session optional pam_loginuid.so/' /etc/pam.d/sshd
 ARG UID GID PASSWORD
 RUN (getent group "$GID" >/dev/null || groupadd -g "$GID" tester) \
- && useradd -m -u "$UID" -g "$GID" -s /bin/bash tester
+ && useradd -m -u "$UID" -g "$GID" -s /bin/bash tester && useradd -m app
 EOF
       ;;
     alpine) cat <<'EOF'
@@ -43,13 +43,13 @@ RUN apk add --no-cache openssh-server sudo
 ARG UID GID PASSWORD
 RUN g=$(awk -F: -v g="$GID" '$3 == g { print $1 }' /etc/group) \
  && if [ -z "$g" ]; then g=tester; addgroup -g "$GID" tester; fi \
- && adduser -D -u "$UID" -G "$g" -s /bin/ash tester
+ && adduser -D -u "$UID" -G "$g" -s /bin/ash tester && adduser -D app
 EOF
       ;;
   esac
   cat <<'EOF'
 RUN echo "tester:$PASSWORD" | chpasswd \
- && echo 'tester ALL=(ALL:ALL) ALL' > /etc/sudoers.d/tester \
+ && printf '%s\n' 'tester ALL=(ALL:ALL) ALL' 'tester ALL=(app) NOPASSWD: ALL' > /etc/sudoers.d/tester \
  && chmod 440 /etc/sudoers.d/tester \
  && ssh-keygen -A
 CMD h=/home/tester/.ssh && mkdir -p $h /run/sshd && echo "$AUTHORIZED_KEY" > $h/authorized_keys \
@@ -92,6 +92,7 @@ run_tests() {
     echo "== $name"
     TMPDIR="$dir/tmp" TL_SSH_TEST_HOST=tester@127.0.0.1 TL_SSH_TEST_PORT=$port \
       TL_SSH_TEST_KEY="$dir/key" TL_SSH_TEST_EXTRA="$extra" TL_SSH_TEST_SUDO_PASSWORD="$password" \
+      TL_SSH_TEST_SUDO_FREE_USER=app \
       TL_SSH_TEST_DIALECT=$(field "$s" 3) cargo test -p tl-ssh --test fake_ssh "$@" \
       || failed="$failed $name"
   done

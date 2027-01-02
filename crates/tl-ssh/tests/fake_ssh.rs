@@ -51,6 +51,34 @@ echo "sudo: $tries incorrect password attempts" >&2
 exit 1
 "#;
 
+/// sudo with a rule for one user only: as `app` the shell runs, and asks for
+/// the password unless there is a file `free` beside it; everything else is refused
+/// once the password is right. Without a password asked for, stdin is the
+/// command's, as with the real one.
+const FAKE_SUDO_AS_APP: &str = r#"#!/bin/sh
+nopass=0 user=root
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -n) nopass=1 ;;
+    -S|-k) ;;
+    -p) shift ;;
+    -u) user=$2; shift ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+  shift
+done
+allowed=0
+if [ "$user" = app ] && [ "$1" = sh ]; then allowed=1; fi
+if [ $allowed = 1 ] && [ -e "$(dirname "$0")/free" ]; then exec "$@"; fi
+if [ $nopass = 1 ]; then echo "sudo: a password is required" >&2; exit 1; fi
+IFS= read -r pw
+if [ "$pw" != "$TL_FAKE_SUDO_PASSWORD" ]; then echo "sudo: 1 incorrect password attempt" >&2; exit 1; fi
+if [ $allowed = 1 ]; then exec "$@"; fi
+echo "Sorry, user tester is not allowed to execute '$*' as $user on fakehost." >&2
+exit 1
+"#;
+
 /// Writes an executable script. A child process does the writing: if this
 /// process held the file open for writing, a process another test forks at
 /// that moment would inherit the descriptor, and running the script would
@@ -163,16 +191,24 @@ fn env_with(root: &Path) -> (PluginEnv, Arc<Answers>) {
 /// `TL_SSH_TEST_HOST`, `TL_SSH_TEST_PORT`, `TL_SSH_TEST_KEY`,
 /// `TL_SSH_TEST_EXTRA`, plus `TL_SSH_TEST_SUDO_PASSWORD` (the user's sudo
 /// asks for this password) and `TL_SSH_TEST_DIALECT` (`gnu`, `statc` or
-/// `statf`: what the probe must detect). The server must see this machine's
+/// `statf`: what the probe must detect) and `TL_SSH_TEST_SUDO_FREE_USER`
+/// (sudo asks for no password to run things as this user). The server must see this machine's
 /// file system at the same paths (an sshd on localhost, or a container with
 /// `$TMPDIR` mounted at the same path), because the tests check results on
 /// disk. `scripts/ssh-test-servers.sh` sets up Linux containers like that.
 fn real_server() -> Option<Setup> {
+    real_server_as(None)
+}
+
+fn real_server_as(sudo_user: Option<&str>) -> Option<Setup> {
     let host = std::env::var("TL_SSH_TEST_HOST").ok()?;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let mut bookmark = Bookmark::new("real", "ssh");
     bookmark.set("host", host);
+    if let Some(user) = sudo_user {
+        bookmark.set("sudo_user", user);
+    }
     for (key, var) in [("port", "TL_SSH_TEST_PORT"), ("identity", "TL_SSH_TEST_KEY"), ("extra", "TL_SSH_TEST_EXTRA")] {
         if let Ok(value) = std::env::var(var) {
             bookmark.set(key, value);
@@ -215,32 +251,35 @@ fn setups() -> Vec<Setup> {
             variants.push((format!("{GNU_FINDUTILS}:{GNU_COREUTILS}:"), Dialect::Gnu));
         }
     }
-    let mut out: Vec<Setup> = variants
-        .into_iter()
-        .map(|(prefix, dialect)| {
-            let tmp = tempfile::tempdir().unwrap();
-            // Canonical path: /var → /private/var on macOS.
-            let root = tmp.path().canonicalize().unwrap();
-            let ssh = fake_ssh(&root, &prefix);
-            let mut bookmark = Bookmark::new("fake", "ssh");
-            bookmark.set("host", "fakehost");
-            bookmark.set("ssh_bin", ssh.display().to_string());
-            let (env, prompter) = env_with(&root);
-            let vfs = tl_ssh::connect(&bookmark, &env, &CancelToken::new()).unwrap();
-            fs::create_dir_all(root.join("data")).unwrap();
-            Setup {
-                _tmp: tmp,
-                root,
-                vfs,
-                prompter,
-                sudo_password: Some(FAKE_SUDO_PASSWORD.to_string()),
-                dialect: Some(dialect),
-                real: false,
-            }
-        })
-        .collect();
+    let mut out: Vec<Setup> =
+        variants.into_iter().map(|(prefix, dialect)| fake_server(&prefix, Some(dialect), None)).collect();
     out.extend(real_server());
     out
+}
+
+fn fake_server(path_prefix: &str, dialect: Option<Dialect>, sudo_user: Option<&str>) -> Setup {
+    let tmp = tempfile::tempdir().unwrap();
+    // Canonical path: /var → /private/var on macOS.
+    let root = tmp.path().canonicalize().unwrap();
+    let ssh = fake_ssh(&root, path_prefix);
+    let mut bookmark = Bookmark::new("fake", "ssh");
+    bookmark.set("host", "fakehost");
+    bookmark.set("ssh_bin", ssh.display().to_string());
+    if let Some(user) = sudo_user {
+        bookmark.set("sudo_user", user);
+    }
+    let (env, prompter) = env_with(&root);
+    let vfs = tl_ssh::connect(&bookmark, &env, &CancelToken::new()).unwrap();
+    fs::create_dir_all(root.join("data")).unwrap();
+    Setup {
+        _tmp: tmp,
+        root,
+        vfs,
+        prompter,
+        sudo_password: Some(FAKE_SUDO_PASSWORD.to_string()),
+        dialect,
+        real: false,
+    }
 }
 
 fn vp(path: &Path) -> VPath {
@@ -619,6 +658,61 @@ fn server_side_find() {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_string()
+}
+
+/// A server whose sudo has a rule for the user `app` only.
+fn only_as_app(sudo_user: Option<&str>, asks: bool) -> Setup {
+    let s = fake_server("", None, sudo_user);
+    let bin = s.root.join("fakebin");
+    write_script(&bin.join("sudo"), FAKE_SUDO_AS_APP);
+    if !asks {
+        fs::write(bin.join("free"), "").unwrap();
+    }
+    s
+}
+
+/// No password is asked for where sudoers wants none for the user that was
+/// chosen, though it would for root: a password sent all the same would be
+/// read by the command, and be the first line of the file.
+#[test]
+fn sudo_as_a_user_without_a_password() {
+    let mut all = vec![only_as_app(Some("app"), false)];
+    if let Ok(user) = std::env::var("TL_SSH_TEST_SUDO_FREE_USER") {
+        all.extend(real_server_as(Some(&user)));
+    }
+    for s in all {
+        let password = s.sudo_password.clone().unwrap();
+        s.prompter.queue(&[&password]);
+        let elevated = OpCtx::new().elevated(true);
+        s.vfs.prepare_elevation(&OpCtx::new()).unwrap();
+        let base = if s.real { VPath::parse("/tmp") } else { vp(&s.root.join("data")) };
+        let out = s.vfs.exec(&base, "mktemp -d \"$PWD/tl-sudo.XXXXXX\"", &elevated).unwrap();
+        assert_eq!(out.status, 0, "{}", text(&out.stderr));
+        let dir = VPath::parse(&text(&out.stdout));
+        let file = dir.child(b"own.txt");
+        s.vfs.write_file(&file, b"first line\n", &elevated).unwrap();
+        assert_eq!(text(&s.vfs.read_file(&file, u64::MAX, &elevated).unwrap()), "first line");
+        assert_eq!(s.prompter.asked(), Vec::<String>::new());
+        s.vfs.delete(std::slice::from_ref(&dir), &elevated, &Progress::new()).unwrap();
+    }
+}
+
+/// sudoers may allow another user and not root: sudo is tried as the one
+/// that was chosen, and a refusal says what sudo said.
+#[test]
+fn sudo_only_as_another_user() {
+    let s = only_as_app(Some("app"), true);
+    s.prompter.queue(&["wrong", FAKE_SUDO_PASSWORD]);
+    s.vfs.prepare_elevation(&OpCtx::new()).unwrap();
+    assert_eq!(s.prompter.asked().len(), 2);
+    let file = vp(&s.root.join("data/own.txt"));
+    s.vfs.write_file(&file, b"first line\n", &OpCtx::new().elevated(true)).unwrap();
+    assert_eq!(fs::read(s.root.join("data/own.txt")).unwrap(), b"first line\n");
+
+    let s = only_as_app(None, true);
+    s.prompter.queue(&[FAKE_SUDO_PASSWORD]);
+    let err = s.vfs.prepare_elevation(&OpCtx::new()).unwrap_err();
+    assert!(matches!(&err, VfsError::Auth(why) if why.contains("not allowed to execute")), "{err:?}");
 }
 
 /// sudo that wants a password: the `sudo -n` probe, the password dialog
