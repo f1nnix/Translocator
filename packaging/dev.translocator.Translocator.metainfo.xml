@@ -68,6 +68,11 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.6.1" date="2027-01-02">
+      <description>
+        <p>Files of a server's other users open with sudo also where it is allowed for that user alone, or asks no password for them.</p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-27">
       <description>
         <p>Zen mode in the macOS app. Nothing changed on Linux.</p>
